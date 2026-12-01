@@ -1,4 +1,4 @@
-Safe for macOS — unreleased changes since 1.1.1. Rename this file to the version number when it ships.
+Safe for macOS 1.2.0 — changes since 1.1.1.
 
 ## What's new
 
