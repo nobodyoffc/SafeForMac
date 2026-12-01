@@ -1,6 +1,14 @@
 package com.fc.safe.desktop
 
+import com.fc.safe.desktop.backup.BackupCodec
 import com.fc.safe.desktop.backup.ExportMode
+import com.fc.safe.desktop.backup.ExportResult
+import com.fc.safe.desktop.qr.QrDecode
+import com.fc.safe.desktop.ui.QrChunks
+import com.fc.safe.desktop.ui.QrDensity
+import com.fc.safe.desktop.ui.QrPage
+import com.fc.safe.desktop.ui.encodeQrMatrix
+import com.fc.safe.desktop.ui.qrMatrixToImage
 import com.fc.safe.desktop.backup.KeyExporter
 import com.fc.safe.desktop.backup.KeyImporter
 import com.fc.safe.desktop.backup.SecretExporter
@@ -48,6 +56,10 @@ fun main(args: Array<String>) {
     for (mode in listOf(ExportMode.RANDOM_PASSWORD, ExportMode.CURRENT_PASSWORD)) {
         run.check("EXPORT-KEYS-$mode") { checkKeyExport(vectors, mode) }
         run.check("EXPORT-SECRETS-$mode") { checkSecretExport(vectors, mode) }
+    }
+    for (mode in listOf(ExportMode.RANDOM_PASSWORD, ExportMode.CURRENT_PASSWORD, ExportMode.NONE)) {
+        run.check("QR-KEYS-$mode") { checkKeyQrRecovery(mode) }
+        run.check("QR-SECRETS-$mode") { checkSecretQrRecovery(mode) }
     }
     WalletSession.lock()
     println(if (run.failed == 0) "BACKUP VECTORS PASSED (${run.passed})" else "BACKUP VECTORS: ${run.failed} FAILED of ${run.passed + run.failed}")
@@ -143,5 +155,133 @@ private fun checkSecretExport(vectors: List<JsonObject>, mode: ExportMode) {
         val got = String(WalletSession.decryptFromJson(b.contentCipher!!))
         val want = String(WalletSession.decryptFromJson(s.contentCipher!!))
         expect(got == want) { "content of ${s.title} changed in the round trip" }
+    }
+}
+
+// ---- QR: one item per code, and a lost or misordered code costs one item ----
+
+private fun exportPassword(mode: ExportMode): CharArray? =
+    if (mode == ExportMode.CURRENT_PASSWORD) VAULT_PASSWORD.copyOf() else null
+
+private fun readPassword(mode: ExportMode, result: ExportResult): String? = when (mode) {
+    ExportMode.RANDOM_PASSWORD -> result.randomPassword
+    ExportMode.CURRENT_PASSWORD -> String(VAULT_PASSWORD)
+    ExportMode.NONE -> null
+}
+
+private fun joined(pages: List<QrPage>) = pages.joinToString("") { it.text }
+
+/** Shape every density must give: size cap, items on fresh codes, header count. */
+private fun checkPages(result: ExportResult, density: QrDensity): List<QrPage> {
+    val pages = QrChunks.itemPages(result.items, density.maxBytes)
+    val tag = density.name
+    expect(pages.all { it.text.toByteArray(Charsets.UTF_8).size <= density.maxBytes }) { "$tag: a code is over ${density.maxBytes} bytes" }
+    expect(pages.filter { it.part == 0 }.all { it.text.startsWith("{") }) { "$tag: an item does not start its own code" }
+    expect(pages.map { it.item }.distinct().size == result.items.size) { "$tag: items lost in paging" }
+    val headerIndex = result.items.indexOfFirst { it.withQrCodes != null }
+    if (headerIndex >= 0) {
+        val header = joined(pages.filter { it.item == headerIndex })
+        val qrCodes = JsonParser.parseString(header).asJsonObject.get("qrCodes")?.asInt
+        expect(qrCodes == pages.size) { "$tag: header says qrCodes=$qrCodes, shown ${pages.size}" }
+    }
+    return pages
+}
+
+private fun checkKeyQrRecovery(mode: ExportMode) {
+    val labels = listOf("cold 1", "密签 冷钱包", "😀 emoji label", "k4", "k5")
+    val keys = labels.mapIndexed { i, label ->
+        buildKeyFromPrikey32(core.crypto.Hash.sha256(("qr-smoke-$i").toByteArray()), label)
+    }
+    val result = KeyExporter.export(keys, mode, exportPassword(mode))
+    val pwd = readPassword(mode, result)
+    val keyItems = result.items.indices.filter { result.items[it].fileTag != null }
+    expect(keyItems.size == keys.size) { "${keyItems.size} key items, expected ${keys.size}" }
+
+    for (density in QrDensity.entries) {
+        val tag = density.name
+        val pages = checkPages(result, density)
+
+        val all = KeyImporter.importText(joined(pages), pwd)
+        expect(all.map { it.id } == keys.map { it.id }) { "$tag: full scan read ${all.size} keys" }
+
+        // Lose every code of the second key.
+        val lost = keyItems[1]
+        val short = joined(pages.filterNot { it.item == lost })
+        val got = KeyImporter.importText(short, pwd)
+        val want = keys.map { it.id }.filterIndexed { i, _ -> i != 1 }
+        expect(got.map { it.id } == want) { "$tag: after losing one code read ${got.map { it.label }}" }
+        val progress = BackupCodec.scanProgress(short)
+        if (mode != ExportMode.NONE) {
+            expect(progress.items == keys.size - 1 && progress.declared == keys.size) { "$tag: progress $progress" }
+            expect(BackupCodec.declaredItems(short) == keys.size) { "$tag: header items not read" }
+        }
+
+        // Scan the items in reverse order.
+        val reversed = pages.groupBy { it.item }.values.reversed().flatten()
+        val back = KeyImporter.importText(joined(reversed), pwd)
+        expect(back.map { it.id }.toSet() == keys.map { it.id }.toSet()) { "$tag: reversed scan read ${back.size} keys" }
+    }
+}
+
+private fun checkSecretQrRecovery(mode: ExportMode) {
+    val contents = listOf(
+        "Wi-Fi" to "correct horse battery staple",
+        "银行卡" to "6222 0000 1111 2222 密码 123456",
+        "notes" to "short",
+        // Long enough to need several codes at every density.
+        "长密文" to ("这是一段很长的秘密文字，用来测试跨码分割。🔐".repeat(40)),
+    )
+    val secrets = contents.map { (title, content) ->
+        DesktopSecret().apply {
+            assignId(title, content)
+            this.title = title
+            type = "text"
+            contentCipher = WalletSession.encryptToJson(content.toByteArray(Charsets.UTF_8))
+        }
+    }
+    val result = SecretExporter.export(secrets, mode, exportPassword(mode))
+    val pwd = readPassword(mode, result)
+    val longItem = result.items.lastIndex
+
+    for (density in QrDensity.entries) {
+        val tag = density.name
+        val pages = checkPages(result, density)
+        val parts = pages.filter { it.item == longItem }
+        expect(parts.size > 1) { "$tag: the long secret fits one code; the test needs it split" }
+
+        val all = SecretImporter.importText(joined(pages), pwd)
+        expect(all.map { it.title } == secrets.map { it.title }) { "$tag: full scan read ${all.map { it.title }}" }
+
+        // Lose one part of the long secret — first, a middle one, the last.
+        // Without encryption a lost *middle* part can leave valid JSON
+        // (the cut falls inside the content string) and nothing in the
+        // format can tell; the AES-GCM tag is what catches it. So the
+        // plain export is held to the first and last parts only.
+        val drops = if (mode == ExportMode.NONE) listOf(0, parts.lastIndex)
+        else listOf(0, parts.size / 2, parts.lastIndex)
+        for (drop in drops.distinct()) {
+            val dropped = parts[drop]
+            val short = joined(pages.filterNot { it === dropped })
+            val got = SecretImporter.importText(short, pwd)
+            expect(got.map { it.title } == secrets.dropLast(1).map { it.title }) {
+                "$tag: losing part ${drop + 1}/${parts.size} of the long secret read ${got.map { it.title }}"
+            }
+            if (drop == parts.lastIndex) {
+                expect(BackupCodec.scanProgress(short).partial) { "$tag: an unfinished last item not flagged" }
+            }
+        }
+
+        // Lose one short secret, and the long one still reads.
+        val shortItem = longItem - 1
+        val got = SecretImporter.importText(joined(pages.filterNot { it.item == shortItem }), pwd)
+        expect(got.map { it.title } == secrets.filterIndexed { i, _ -> i != secrets.size - 2 }.map { it.title }) {
+            "$tag: losing the 'notes' code read ${got.map { it.title }}"
+        }
+
+        // Every saved PNG decodes back to its page's text.
+        for (p in pages) {
+            val m = encodeQrMatrix(p.text) ?: throw AssertionError("$tag: a page would not encode")
+            expect(QrDecode.decode(qrMatrixToImage(m)) == p.text) { "$tag: a code does not read back" }
+        }
     }
 }

@@ -15,6 +15,7 @@ import androidx.compose.material.DropdownMenuItem
 import androidx.compose.material.Icon
 import androidx.compose.material.IconButton
 import androidx.compose.material.MaterialTheme
+import com.fc.safe.desktop.backup.BackupCodec
 import androidx.compose.material.OutlinedTextField
 import androidx.compose.material.Surface
 import androidx.compose.material.Text
@@ -100,10 +101,16 @@ fun QrScanIconButton(
 
             DropdownMenuItem(onClick = {
                 menuOpen = false
-                pickQrFile()?.let { f ->
-                    val txt = QrDecode.fromFile(f)
-                    if (txt != null) onDecoded(txt)
-                    else onError(tr("No QR code found in %s", f.name))
+                // Several files at once read as one text, in file-name
+                // order — the order "Save PNG…" numbers a multi-code
+                // export in.
+                val files = pickQrFiles()
+                if (files.isNotEmpty()) {
+                    val decoded = files.map { it to QrDecode.fromFile(it) }
+                    val texts = decoded.mapNotNull { it.second }
+                    if (texts.isNotEmpty()) onDecoded(texts.joinToString(""))
+                    val missed = decoded.filter { it.second == null }.map { it.first.name }
+                    if (missed.isNotEmpty()) onError(tr("No QR code found in %s", missed.joinToString(", ")))
                 }
             }) { Text(tr("From file…")) }
 
@@ -271,9 +278,10 @@ internal fun HoverTooltip(text: String, content: @Composable () -> Unit) {
  * panel and we already host a Swing window, so this needs no extra
  * dependency or styling. Returns null when the user cancels.
  */
-private fun pickQrFile(): File? {
-    val dlg = FileDialog(findAwtFrame(), tr("Pick a QR image"), FileDialog.LOAD).apply {
-        isMultipleMode = false
+/** Image files picked in one panel, sorted by name; empty on cancel. */
+private fun pickQrFiles(): List<File> {
+    val dlg = FileDialog(findAwtFrame(), tr("Pick QR images"), FileDialog.LOAD).apply {
+        isMultipleMode = true
         // Very loose filter — users may pass PNG, JPG, whatever.
         // ZXing reads what ImageIO reads.
         setFilenameFilter { _, name ->
@@ -284,10 +292,19 @@ private fun pickQrFile(): File? {
         }
     }
     dlg.isVisible = true
-    val dir = dlg.directory ?: return null
-    val file = dlg.file ?: return null
-    return File(dir, file)
+    return dlg.files.orEmpty().sortedBy { it.name }
 }
+
+/**
+ * The text of an import field after a scan: a backup is several codes
+ * scanned one after another, so a scan *adds to* a field that already
+ * holds the start of one (text beginning with `{`). Anything else — an
+ * empty field, a key or FID — is replaced, as before. The scanned part
+ * is not trimmed when it is appended: a part can begin or end in the
+ * middle of a JSON string, where its spaces belong to the data.
+ */
+internal fun appendScanned(current: String, scanned: String): String =
+    if (current.trimStart().startsWith("{")) current + scanned else scanned.trim()
 
 /**
  * Walk AWT's window list for any visible Frame to parent [FileDialog]
@@ -295,3 +312,30 @@ private fun pickQrFile(): File? {
  */
 internal fun findAwtFrame(): Frame? =
     Frame.getFrames().firstOrNull { it.isShowing }
+
+/**
+ * One line under a backup import field: how many items the text holds
+ * so far against what its header declares, and whether the last item is
+ * still waiting for its next part. Lets the user find a missing code
+ * before pressing Import rather than after. Silent for anything that
+ * isn't JSON (a key, an FID).
+ */
+@Composable
+internal fun BackupScanProgress(text: String) {
+    if (!text.trimStart().startsWith("{")) return
+    val p = remember(text) { BackupCodec.scanProgress(text) }
+    val missing = p.declared != null && p.items < p.declared
+    val line = buildString {
+        append(
+            if (p.declared != null) tr("%s of %s items read", p.items, p.declared)
+            else tr("%s items read", p.items)
+        )
+        if (p.partial) append(tr(" · the last item needs its next part"))
+    }
+    Text(
+        line,
+        style = MaterialTheme.typography.caption,
+        color = if (missing || p.partial) MaterialTheme.colors.secondaryVariant
+        else MaterialTheme.colors.onSurface.copy(alpha = 0.6f),
+    )
+}

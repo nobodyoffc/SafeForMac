@@ -227,6 +227,9 @@ fun ExportKeysDialog(
                         ShowQrTextButton(
                             text = result.text,
                             title = tr("Exported keys"),
+                            items = result.items,
+                            fileBase = "keys",
+                            unencrypted = mode == ExportMode.NONE,
                         )
                     }
                 }

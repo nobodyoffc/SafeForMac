@@ -88,7 +88,7 @@ internal object SecretExporter {
             }
         }
 
-        val jsonList = ArrayList<String>()
+        val items = ArrayList<ExportItem>()
         if (mode != ExportMode.NONE) {
             val backupKey = BackupKey().apply {
                 time = header.time
@@ -98,13 +98,13 @@ internal object SecretExporter {
                     else -> BackupKey.APP_PASSWORD_HINT
                 }
             }
-            jsonList += gson.toJson(backupKey)
-            jsonList += gson.toJson(header)
+            items += backupKeyExportItem(backupKey, gson)
+            items += headerExportItem(header, gson)
         } else {
             // Per Android's shape: the header goes first even in
             // no-encrypt mode so the receiver can report "found N
             // Secret items" before parsing individual entries.
-            jsonList += gson.toJson(header)
+            items += headerExportItem(header, gson)
         }
 
         try {
@@ -127,13 +127,15 @@ internal object SecretExporter {
                     }
                     ExportMode.NONE -> body
                 }
-                jsonList += wire
+                // The title names the item on screen only; in encrypted
+                // modes the code itself carries nothing readable.
+                items += ExportItem(json = wire, label = sec.title ?: tr("(no title)"))
             }
         } finally {
             if (mode == ExportMode.RANDOM_PASSWORD) pwdForKeys.fill(Char.MIN_VALUE)
             // CURRENT_PASSWORD: caller retains ownership of its own array.
         }
 
-        return ExportResult(BackupCodec.makeJsonListString(jsonList), randomPassword)
+        return ExportResult(BackupCodec.makeJsonListString(items.map { it.json }), randomPassword, items)
     }
 }

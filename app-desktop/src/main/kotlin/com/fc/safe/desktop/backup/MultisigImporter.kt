@@ -7,8 +7,6 @@ import com.google.gson.JsonSyntaxException
 import core.crypto.KeyTools
 import data.fchData.P2SH
 import utils.Hex
-import java.io.ByteArrayInputStream
-import java.io.InputStream
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -17,7 +15,7 @@ import java.util.Locale
  * and produces [DesktopMultisig] records. Parse flow mirrors
  * [KeyImporter]:
  *
- * 1. Walk with [BackupCodec.readOneJsonFromInputStream].
+ * 1. Walk with [BackupCodec.splitJsonObjects].
  * 2. Classify each JSON as [BackupHeader] / [BackupKey] /
  *    [ExportedMultisig]. Unknown blobs are skipped silently — if
  *    Android later adds encrypted multisig export we'll extend the
@@ -35,20 +33,14 @@ internal object MultisigImporter {
     private val dateFmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT)
     private val gson = Gson()
 
-    fun importText(text: String): List<DesktopMultisig> =
-        ByteArrayInputStream(text.toByteArray(Charsets.UTF_8)).use {
-            importStream(it)
-        }
-
-    private fun importStream(input: InputStream): List<DesktopMultisig> {
+    fun importText(text: String): List<DesktopMultisig> {
         val headers = ArrayList<BackupHeader>()
         val backupKeys = ArrayList<BackupKey>()
         val entries = ArrayList<ExportedMultisig>()
 
-        while (true) {
-            val jsonBytes = BackupCodec.readOneJsonFromInputStream(input) ?: break
-            val json = String(jsonBytes, Charsets.UTF_8).trim()
-            if (json.isEmpty()) continue
+        // Recovers past a cut or missing QR part, so one lost code
+        // costs only its own item (see BackupCodec.splitJsonObjects).
+        for (json in BackupCodec.splitJsonObjects(text)) {
             classify(json, headers, backupKeys, entries)
         }
 

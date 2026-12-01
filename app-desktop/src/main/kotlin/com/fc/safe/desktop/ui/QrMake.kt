@@ -3,6 +3,7 @@ package com.fc.safe.desktop.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -31,17 +32,92 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.fc.safe.desktop.backup.ExportItem
 import com.fc.safe.desktop.i18n.tr
+import com.fc.safe.platform.macos.DesktopAppPaths
 import org.slf4j.LoggerFactory
 import java.awt.FileDialog
 import java.io.File
 import java.nio.charset.StandardCharsets
+import java.util.Properties
 import javax.imageio.ImageIO
 
 private val log = LoggerFactory.getLogger("QrMake")
+
+/**
+ * How many UTF-8 bytes go into one code. Every QR dialog offers the
+ * three, and the last pick is remembered ([QrPrefs]).
+ *
+ * The reader on every platform joins parts in scan order and never looks
+ * at their size, so any density reads back on Android, iOS and here.
+ * Fewer bytes give a coarser code an old phone camera can still resolve;
+ * more bytes keep a long item on one code, so there are fewer parts to
+ * lose or misorder.
+ */
+enum class QrDensity(val maxBytes: Int) {
+    EASY(200),
+    STANDARD(400),
+    DENSE(800);
+
+    val displayName: String
+        get() = when (this) {
+            EASY -> tr("Easy")
+            STANDARD -> tr("Standard")
+            DENSE -> tr("Dense")
+        }
+}
+
+/**
+ * The remembered [QrDensity], in `config/qr.properties` beside the
+ * wallet configuration. App-wide: it describes the scanner the user
+ * carries, not any one wallet.
+ */
+object QrPrefs {
+    private const val KEY = "density"
+    private val file: File
+        get() = DesktopAppPaths.configDir.resolve("qr.properties").toFile()
+
+    @Volatile
+    private var cached: QrDensity? = null
+
+    var density: QrDensity
+        get() = cached ?: load().also { cached = it }
+        set(value) {
+            cached = value
+            runCatching {
+                file.parentFile?.mkdirs()
+                val props = Properties().apply { setProperty(KEY, value.name) }
+                file.outputStream().use { props.store(it, "Safe QR display") }
+            }.onFailure { log.warn("QR density not saved: {}", it.message) }
+        }
+
+    private fun load(): QrDensity = runCatching {
+        val props = Properties()
+        file.takeIf { it.isFile }?.inputStream()?.use(props::load)
+        props.getProperty(KEY)?.let(QrDensity::valueOf)
+    }.getOrNull() ?: QrDensity.STANDARD
+}
+
+/**
+ * One code on screen. [item] / [itemCount] are null for a plain text
+ * split; for an export they place the code in its item, and [part] /
+ * [partCount] in the item's own parts.
+ */
+data class QrPage(
+    val text: String,
+    val part: Int,
+    val partCount: Int,
+    val item: Int? = null,
+    val itemCount: Int? = null,
+    val label: String? = null,
+    val fileTag: String? = null,
+)
 
 /**
  * Splits a payload across as many QR codes as it takes.
@@ -52,32 +128,24 @@ private val log = LoggerFactory.getLogger("QrMake")
  * reliably scannable long before it hits the format's hard ceiling — a
  * phone camera at arm's length simply can't resolve the modules.
  *
- * The thresholds mirror Android Safe's `QRCodeGenerator` exactly
- * (single code up to 300 bytes, 400-byte parts beyond that) so the two
- * apps chunk a given payload identically and the phone-side reader
- * reassembles what it already knows how to reassemble.
- *
- * Parts carry no index header — the reader concatenates them in scan
- * order, which is why the display dialog insists on the running
- * "Part n of N" label.
+ * Parts carry no index header — the reader on every platform
+ * concatenates them in scan order, which is why the display dialog
+ * insists on the running "Code n of N" label. For a backup, [itemPages]
+ * starts every item on a fresh code so a lost code costs one item.
  */
 object QrChunks {
-    /** Payloads at or under this many UTF-8 bytes fit one code. */
-    const val SINGLE_QR_MAX_BYTES = 300
-
-    /** UTF-8 bytes per part once a payload has to be split. */
-    const val CHUNK_MAX_BYTES = 400
-
     /**
-     * [text] as one or more chunks. Empty text yields an empty list.
+     * [text] as one or more chunks of at most [maxBytes] UTF-8 bytes.
+     * Empty text yields an empty list.
      *
      * Splits on code point boundaries, never inside one: a surrogate
-     * pair cut in half encodes as replacement bytes and the rejoined
-     * payload no longer matches what was displayed.
+     * pair (an emoji, a CJK Extension B character) cut in half encodes
+     * as replacement bytes and the rejoined payload no longer matches.
+     * A 3-byte Chinese character is one code point, so it is never cut.
      */
-    fun split(text: String): List<String> {
+    fun split(text: String, maxBytes: Int = QrDensity.STANDARD.maxBytes): List<String> {
         if (text.isEmpty()) return emptyList()
-        if (text.toByteArray(StandardCharsets.UTF_8).size <= SINGLE_QR_MAX_BYTES) {
+        if (text.toByteArray(StandardCharsets.UTF_8).size <= maxBytes) {
             return listOf(text)
         }
 
@@ -88,20 +156,65 @@ object QrChunks {
             var bytes = 0
             while (end < text.length) {
                 val cp = text.codePointAt(end)
-                val cpChars = Character.charCount(cp)
-                val cpBytes = text.substring(end, end + cpChars)
-                    .toByteArray(StandardCharsets.UTF_8).size
-                if (bytes + cpBytes > CHUNK_MAX_BYTES) break
+                val cpBytes = utf8Length(cp)
+                if (bytes + cpBytes > maxBytes) break
                 bytes += cpBytes
-                end += cpChars
+                end += Character.charCount(cp)
             }
-            // A single code point wider than the budget can't happen at
-            // 400 bytes, but never emit an empty chunk and spin forever.
+            // A code point wider than the budget can't happen at these
+            // sizes, but never emit an empty chunk and spin forever.
             if (end == start) end = start + Character.charCount(text.codePointAt(start))
             chunks.add(text.substring(start, end))
             start = end
         }
         return chunks
+    }
+
+    /** [text] as pages, with no item structure. */
+    fun pages(text: String, maxBytes: Int): List<QrPage> {
+        val parts = split(text, maxBytes)
+        return parts.mapIndexed { i, t -> QrPage(t, part = i, partCount = parts.size) }
+    }
+
+    /**
+     * An export's [items] as pages, each item starting on its own code.
+     *
+     * The header item's `qrCodes` is filled with the total, as Android
+     * does. Its own length depends on that number, so the count is
+     * settled by re-running until it stops changing (once, in practice).
+     */
+    fun itemPages(items: List<ExportItem>, maxBytes: Int): List<QrPage> {
+        fun build(qrCodes: Int?): List<QrPage> = items.flatMapIndexed { i, item ->
+            val json = item.withQrCodes?.takeIf { qrCodes != null }?.invoke(qrCodes!!) ?: item.json
+            val parts = split(json, maxBytes)
+            parts.mapIndexed { p, t ->
+                QrPage(
+                    text = t,
+                    part = p,
+                    partCount = parts.size,
+                    item = i,
+                    itemCount = items.size,
+                    label = item.label,
+                    fileTag = item.fileTag,
+                )
+            }
+        }
+
+        var pages = build(null)
+        if (items.none { it.withQrCodes != null }) return pages
+        repeat(4) {
+            val next = build(pages.size)
+            if (next.size == pages.size) return next
+            pages = next
+        }
+        return pages
+    }
+
+    private fun utf8Length(cp: Int): Int = when {
+        cp < 0x80 -> 1
+        cp < 0x800 -> 2
+        cp < 0x10000 -> 3
+        else -> 4
     }
 }
 
@@ -162,6 +275,12 @@ fun ShowQrTextButton(
     title: String = tr("QR code"),
     label: String = tr("Show QR"),
     enabled: Boolean = true,
+    /** An export's objects: shown item by item instead of as one split [text]. */
+    items: List<ExportItem>? = null,
+    /** Base name offered when the codes are saved as PNGs. */
+    fileBase: String = "qr",
+    /** A plaintext export: warn when an item has to be split. */
+    unencrypted: Boolean = false,
 ) {
     var showing by remember { mutableStateOf(false) }
 
@@ -171,7 +290,14 @@ fun ShowQrTextButton(
     ) { Text(label) }
 
     if (showing) {
-        QrShowDialog(text = text, title = title, onDismiss = { showing = false })
+        QrShowDialog(
+            text = text,
+            title = title,
+            items = items,
+            fileBase = fileBase,
+            unencrypted = unencrypted,
+            onDismiss = { showing = false },
+        )
     }
 }
 
@@ -199,7 +325,8 @@ fun MakeQrTrailingIcon(
 
 /**
  * Displays [text] as one or more QR codes, one at a time, with Prev /
- * Next when it had to be split.
+ * Next when it had to be split. With [items] (an export), every item
+ * starts on its own code and each code names its item.
  *
  * The code sits on a white plate regardless of app theme — a dark-theme
  * surface behind a QR inverts it and half the scanners on the market
@@ -209,11 +336,14 @@ fun MakeQrTrailingIcon(
 fun QrShowDialog(
     text: String,
     title: String = tr("QR code"),
+    items: List<ExportItem>? = null,
+    fileBase: String = "qr",
+    unencrypted: Boolean = false,
     onDismiss: () -> Unit,
 ) {
     // Nothing to show and nothing to dismiss — a blank field shouldn't
     // be able to open an empty window.
-    if (QrChunks.split(text).isEmpty()) return
+    if (text.isEmpty() && items.isNullOrEmpty()) return
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -223,7 +353,10 @@ fun QrShowDialog(
             usePlatformDefaultWidth = false,
         ),
     ) {
-        QrShowPanel(text = text, title = title, onDismiss = onDismiss)
+        QrShowPanel(
+            text = text, title = title, items = items, fileBase = fileBase,
+            unencrypted = unencrypted, onDismiss = onDismiss,
+        )
     }
 }
 
@@ -237,17 +370,38 @@ internal fun QrShowPanel(
     text: String,
     title: String,
     onDismiss: () -> Unit,
+    items: List<ExportItem>? = null,
+    fileBase: String = "qr",
+    /**
+     * The export carries no password. An encrypted item that loses a
+     * middle code fails its integrity check; a plaintext one can still be
+     * valid JSON and import cut short, unnoticed. So say so whenever an
+     * item spans codes.
+     */
+    unencrypted: Boolean = false,
+    initialDensity: QrDensity = QrPrefs.density,
 ) {
     val clipboard = LocalClipboardManager.current
-    val chunks = remember(text) { QrChunks.split(text) }
-    var page by remember(text) { mutableStateOf(0) }
+    val itemized = !items.isNullOrEmpty()
+    var density by remember { mutableStateOf(initialDensity) }
+    val pages = remember(text, items, density) {
+        if (itemized) QrChunks.itemPages(items!!, density.maxBytes)
+        else QrChunks.pages(text, density.maxBytes)
+    }
+    var page by remember(text, items) { mutableStateOf(0) }
     var status by remember { mutableStateOf<String?>(null) }
 
-    if (chunks.isEmpty()) return
-    val current = chunks[page.coerceIn(0, chunks.lastIndex)]
+    if (pages.isEmpty()) return
+    val index = page.coerceIn(0, pages.lastIndex)
+    val current = pages[index]
+    // A short value (an FID, a txid) is one code at any density; the
+    // picker would only be noise there.
+    val densityMatters = itemized ||
+        text.toByteArray(StandardCharsets.UTF_8).size > QrDensity.entries.minOf { it.maxBytes }
+    val dim = MaterialTheme.colors.onSurface.copy(alpha = 0.6f)
 
     Surface(
-        modifier = Modifier.width(420.dp),
+        modifier = Modifier.width(440.dp),
         shape = MaterialTheme.shapes.medium,
         elevation = 8.dp,
     ) {
@@ -257,38 +411,99 @@ internal fun QrShowPanel(
         ) {
             Text(title, style = MaterialTheme.typography.h6)
 
-            if (chunks.size > 1) {
+            val summary = when {
+                itemized -> tr(
+                    "%s items in %s codes. Each item starts on its own code, so a lost code loses only that item.",
+                    current.itemCount, pages.size,
+                )
+                pages.size > 1 -> tr("Split into %s codes — scan them in order.", pages.size)
+                else -> null
+            }
+            summary?.let {
+                Spacer(Modifier.height(4.dp))
+                Text(it, style = MaterialTheme.typography.caption, color = dim, textAlign = TextAlign.Center)
+            }
+
+            if (densityMatters) {
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(tr("Density:"), style = MaterialTheme.typography.caption, color = dim)
+                    QrDensity.entries.forEach { d ->
+                        val selected = d == density
+                        TextButton(
+                            onClick = {
+                                if (!selected) {
+                                    density = d
+                                    page = 0
+                                    status = null
+                                    QrPrefs.density = d
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        ) {
+                            Text(
+                                tr("%s (%s B)", d.displayName, d.maxBytes),
+                                style = MaterialTheme.typography.caption,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                color = if (selected) MaterialTheme.colors.primary else dim,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (itemized && unencrypted && pages.any { it.partCount > 1 }) {
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    tr("Split into %s codes — scan them in order.", chunks.size),
+                    tr("Not encrypted, and some items span several codes: if a middle code is lost, that item imports cut short without warning. Keep every code, or pick Dense."),
                     style = MaterialTheme.typography.caption,
-                    color = MaterialTheme.colors.onSurface.copy(alpha = 0.6f),
+                    color = MaterialTheme.colors.error,
+                    textAlign = TextAlign.Center,
                 )
             }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(12.dp))
             Box(
                 modifier = Modifier.size(320.dp).background(Color.White),
                 contentAlignment = Alignment.Center,
             ) {
-                QrCode(text = current, modifier = Modifier.size(304.dp))
+                QrCode(text = current.text, modifier = Modifier.size(304.dp))
             }
 
-            if (chunks.size > 1) {
+            if (itemized) {
                 Spacer(Modifier.height(8.dp))
+                Text(
+                    tr("Item %s of %s · %s", current.item!! + 1, current.itemCount, current.label ?: ""),
+                    style = MaterialTheme.typography.body2,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (current.partCount > 1) {
+                    Text(
+                        tr("Part %s of %s of this item — scan all its parts, in order.", current.part + 1, current.partCount),
+                        style = MaterialTheme.typography.caption,
+                        color = MaterialTheme.colors.secondaryVariant,
+                    )
+                }
+            }
+
+            if (pages.size > 1) {
+                Spacer(Modifier.height(4.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TextButton(
-                        enabled = page > 0,
-                        onClick = { page-- },
+                        enabled = index > 0,
+                        onClick = { page = index - 1 },
                     ) { Text(tr("‹ Prev")) }
                     Text(
-                        tr("Part %s of %s", page + 1, chunks.size),
+                        if (itemized) tr("Code %s of %s", index + 1, pages.size)
+                        else tr("Part %s of %s", index + 1, pages.size),
                         style = MaterialTheme.typography.body2,
                         modifier = Modifier.padding(horizontal = 8.dp),
                     )
                     TextButton(
-                        enabled = page < chunks.lastIndex,
-                        onClick = { page++ },
+                        enabled = index < pages.lastIndex,
+                        onClick = { page = index + 1 },
                     ) { Text(tr("Next ›")) }
                 }
             }
@@ -313,7 +528,7 @@ internal fun QrShowPanel(
                     status = tr("Text copied")
                 }) { Text(tr("Copy text")) }
                 TextButton(onClick = {
-                    status = saveQrImages(chunks)
+                    status = saveQrImages(pages, fileBase)
                 }) { Text(tr("Save PNG…")) }
                 TextButton(onClick = onDismiss) { Text(tr("Close")) }
             }
@@ -323,11 +538,11 @@ internal fun QrShowPanel(
             // trusting the code alone.
             Spacer(Modifier.height(8.dp))
             Text(
-                text = current,
+                text = current.text,
                 style = MaterialTheme.typography.caption.copy(
                     fontFamily = FontFamily.Monospace,
                 ),
-                color = MaterialTheme.colors.onSurface.copy(alpha = 0.6f),
+                color = dim,
                 maxLines = 3,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -336,13 +551,39 @@ internal fun QrShowPanel(
 }
 
 /**
- * Writes every chunk to disk beside the name the user picks, numbered
- * `_1`.. `_N` when there's more than one. Returns a status line for the
- * dialog, or null when the user cancels the save panel.
+ * The file name each page is saved under, given the [base] the user
+ * picked. A single code is `base.png`; a plain split is `base_1`..`_N`;
+ * an export is `base_03_<FID>.png`, with `_p2`.. on an item's later
+ * parts. Item numbers are zero-padded so a sorted folder (and the
+ * multi-file pick in the scan menu) reads them back in order.
  */
-private fun saveQrImages(chunks: List<String>): String? {
+internal fun qrFileNames(pages: List<QrPage>, base: String): List<String> {
+    if (pages.size == 1 && pages[0].item == null) return listOf("$base.png")
+    val itemCount = pages.firstNotNullOfOrNull { it.itemCount }
+    val width = maxOf(2, (itemCount ?: pages.size).toString().length)
+    return pages.mapIndexed { i, p ->
+        if (p.item == null) {
+            "${base}_${(i + 1).toString().padStart(width, '0')}.png"
+        } else {
+            buildString {
+                append(base).append('_').append((p.item + 1).toString().padStart(width, '0'))
+                p.fileTag?.replace(Regex("[^A-Za-z0-9_-]"), "")?.takeIf { it.isNotEmpty() }
+                    ?.let { append('_').append(it) }
+                if (p.partCount > 1 && p.part > 0) append("_p").append(p.part + 1)
+                append(".png")
+            }
+        }
+    }
+}
+
+/**
+ * Writes every page to disk beside the name the user picks (see
+ * [qrFileNames]). Returns a status line for the dialog, or null when the
+ * user cancels the save panel.
+ */
+private fun saveQrImages(pages: List<QrPage>, fileBase: String): String? {
     val dlg = FileDialog(findAwtFrame(), tr("Save QR code"), FileDialog.SAVE).apply {
-        file = "qr.png"
+        file = "$fileBase.png"
     }
     dlg.isVisible = true
     val dir = dlg.directory ?: return null
@@ -350,19 +591,19 @@ private fun saveQrImages(chunks: List<String>): String? {
     val base = picked.removeSuffix(".png").removeSuffix(".PNG")
 
     var saved = 0
-    chunks.forEachIndexed { i, chunk ->
-        val matrix = encodeQrMatrix(chunk) ?: return@forEachIndexed
-        val name = if (chunks.size == 1) "$base.png" else "${base}_${i + 1}.png"
+    val names = qrFileNames(pages, base)
+    pages.forEachIndexed { i, p ->
+        val matrix = encodeQrMatrix(p.text) ?: return@forEachIndexed
         try {
-            ImageIO.write(qrMatrixToImage(matrix), "png", File(dir, name))
+            ImageIO.write(qrMatrixToImage(matrix), "png", File(dir, names[i]))
             saved++
         } catch (t: Throwable) {
-            log.warn("QR save failed ({}): {}", name, t.message)
+            log.warn("QR save failed ({}): {}", names[i], t.message)
         }
     }
     return when {
         saved == 0 -> tr("Save failed")
-        chunks.size == 1 -> tr("Saved %s.png", base)
-        else -> tr("Saved %s of %s codes", saved, chunks.size)
+        pages.size == 1 -> tr("Saved %s", names[0])
+        else -> tr("Saved %s of %s codes", saved, pages.size)
     }
 }

@@ -75,7 +75,7 @@ fun ImportMultisigsDialog(
                     label = { Text(tr("Backup JSON")) },
                     trailingIcon = {
                         QrScanTrailingIcon(
-                            onDecoded = { text = it.trim(); scanError = null },
+                            onDecoded = { text = appendScanned(text, it); scanError = null },
                             onError = { scanError = it },
                             enabled = !busy,
                             tooltip = tr("Scan a multisigs backup QR code"),
@@ -85,6 +85,7 @@ fun ImportMultisigsDialog(
                 scanError?.let {
                     Text(it, color = MaterialTheme.colors.error, style = MaterialTheme.typography.caption)
                 }
+                BackupScanProgress(text)
 
                 Spacer(Modifier.height(16.dp))
                 Row(

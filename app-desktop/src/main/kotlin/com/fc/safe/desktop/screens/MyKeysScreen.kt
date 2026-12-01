@@ -72,6 +72,7 @@ import com.fc.safe.desktop.ui.FidAvatar
 import com.fc.safe.desktop.ui.PasswordPromptDialog
 import com.fc.safe.desktop.ui.PrikeyRevealDialog
 import com.fc.safe.desktop.ui.SafeButton
+import com.fc.safe.desktop.backup.BackupCodec
 import com.fc.safe.desktop.backup.ExportResult
 import com.fc.safe.desktop.backup.KeyExporter
 import com.fc.safe.desktop.backup.KeyImporter
@@ -286,6 +287,16 @@ class MyKeysScreen : Screen {
                     if (imported.isEmpty()) {
                         error = tr("No keys imported — check the JSON")
                         return@onSuccess
+                    }
+                    // A backup scanned code by code may be short a code or
+                    // two; the importer reads past the gap, so say what
+                    // didn't come through instead of failing quietly.
+                    BackupCodec.declaredItems(text)?.takeIf { imported.size < it }?.let { declared ->
+                        scope.launch {
+                            scaffoldState.snackbarHostState.showSnackbar(
+                                tr("Imported %s of %s items — the rest were missing or unreadable. Scan their codes and import again.", imported.size, declared)
+                            )
+                        }
                     }
                     scope.launch {
                         val existingIds = withContext(Dispatchers.IO) {

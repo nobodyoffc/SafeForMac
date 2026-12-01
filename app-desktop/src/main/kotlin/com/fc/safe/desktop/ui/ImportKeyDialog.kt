@@ -120,7 +120,7 @@ internal fun ImportKeyDialog(
                     modifier = Modifier.fillMaxWidth().weight(1f),
                     trailingIcon = {
                         QrScanTrailingIcon(
-                            onDecoded = { file = null; text = it.trim(); inputChanged() },
+                            onDecoded = { file = null; text = appendScanned(text, it); inputChanged() },
                             onError = { localError = it },
                             enabled = !busy,
                             tooltip = tr("Scan a key QR code"),
@@ -143,6 +143,7 @@ internal fun ImportKeyDialog(
                         onClick = { file = null; text = ""; password = ""; label = ""; inputChanged() },
                     ) { Text(tr("Clear")) }
                 }
+                if (file == null) BackupScanProgress(text)
 
                 verdict?.let { (message, tone) ->
                     Text(

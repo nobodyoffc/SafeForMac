@@ -204,6 +204,9 @@ fun ExportSecretsDialog(
                         ShowQrTextButton(
                             text = result.text,
                             title = tr("Exported secrets"),
+                            items = result.items,
+                            fileBase = "secrets",
+                            unencrypted = mode == ExportMode.NONE,
                         )
                     }
                 }

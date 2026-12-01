@@ -7,15 +7,13 @@ import com.google.gson.Gson
 import com.google.gson.JsonSyntaxException
 import core.crypto.CryptoDataByte
 import core.crypto.Decryptor
-import java.io.ByteArrayInputStream
-import java.io.InputStream
 
 /**
  * Consumes Android-shaped secret export blobs and produces
  * [DesktopSecret] records ready for local persistence.
  *
  * Parse flow (matches Android `FcEntityImporter` + `BackupUtils.readBackup`):
- *   1. Walk the stream with [BackupCodec.readOneJsonFromInputStream].
+ *   1. Walk the text with [BackupCodec.splitJsonObjects].
  *   2. Classify each JSON as [BackupKey] / [BackupHeader] /
  *      encrypted [CryptoDataByte] blob (whole-secret wrapper) /
  *      plain [ExportedSecret].
@@ -35,25 +33,16 @@ internal object SecretImporter {
     class PasswordRequired(val pendingBlob: String) :
         RuntimeException("Encrypted export — password required to decrypt secret body")
 
-    fun importText(text: String, password: String?): List<DesktopSecret> =
-        ByteArrayInputStream(text.toByteArray(Charsets.UTF_8)).use {
-            importStream(it, password, textBlobForRetry = text)
-        }
-
-    private fun importStream(
-        input: InputStream,
-        password: String?,
-        textBlobForRetry: String,
-    ): List<DesktopSecret> {
+    fun importText(text: String, password: String?): List<DesktopSecret> {
+        val textBlobForRetry = text
         val backupKeys = ArrayList<BackupKey>()
         val headers = ArrayList<BackupHeader>()
         val cipherBlobs = ArrayList<String>() // raw CryptoDataStr JSONs awaiting decrypt
         val plainExported = ArrayList<ExportedSecret>()
 
-        while (true) {
-            val jsonBytes = BackupCodec.readOneJsonFromInputStream(input) ?: break
-            val json = String(jsonBytes, Charsets.UTF_8).trim()
-            if (json.isEmpty()) continue
+        // Recovers past a cut or missing QR part, so one lost code
+        // costs only its own item (see BackupCodec.splitJsonObjects).
+        for (json in BackupCodec.splitJsonObjects(text)) {
             classify(json, backupKeys, headers, cipherBlobs, plainExported)
         }
 

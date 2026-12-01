@@ -23,11 +23,67 @@ enum class ExportMode(val displayName: String) {
     NONE(tr("Don't encrypt")),
 }
 
-/** Result of an export operation — the concatenated backup text plus (if any) the random password the user must remember. */
+/**
+ * Result of an export operation — the concatenated backup text plus (if
+ * any) the random password the user must remember.
+ *
+ * [items] holds the same JSON objects one by one, so the QR display can
+ * start every object on a fresh code. A code then never carries the tail
+ * of one item and the head of the next, and losing or misordering one
+ * code costs at most the item it belongs to.
+ */
 data class ExportResult(
     val text: String,
     val randomPassword: String?,
+    val items: List<ExportItem> = emptyList(),
 )
+
+/**
+ * One JSON object of an export, as it goes into its QR code(s).
+ *
+ * [label] and [fileTag] are display-only and never enter the payload,
+ * which stays byte-for-byte what Android and iOS read: [label] names the
+ * item under its code, [fileTag] (an FID, never a secret's title) goes
+ * into saved PNG names.
+ *
+ * [withQrCodes] is set only on the [BackupHeader] item: it re-serialises
+ * the header with `qrCodes` filled in, a count that depends on the
+ * density the user picks when the codes are shown (Android fills it the
+ * same way, at QR time).
+ */
+data class ExportItem(
+    val json: String,
+    val label: String,
+    val fileTag: String? = null,
+    val withQrCodes: ((Int) -> String)? = null,
+)
+
+/** The [BackupHeader] as an [ExportItem] whose `qrCodes` can be filled in later. */
+internal fun headerExportItem(header: BackupHeader, gson: com.google.gson.Gson): ExportItem {
+    fun json(qrCodes: Int?): String = gson.toJson(
+        BackupHeader().also {
+            it.time = header.time
+            it.items = header.items
+            it.qrCodes = qrCodes
+            it.alg = header.alg
+            it.tClass = header.tClass
+        }
+    )
+    return ExportItem(
+        json = json(header.qrCodes),
+        label = tr("Backup header"),
+        withQrCodes = { n -> json(n) },
+    )
+}
+
+/** The [BackupKey] (password hint) as an [ExportItem]. */
+internal fun backupKeyExportItem(backupKey: BackupKey, gson: com.google.gson.Gson): ExportItem =
+    ExportItem(json = gson.toJson(backupKey), label = tr("Password hint"))
+
+/** "label · FID", or just the FID when the label is blank. */
+internal fun fidLabel(label: String?, fid: String?): String =
+    listOfNotNull(label?.takeIf { it.isNotBlank() }, fid?.takeIf { it.isNotBlank() })
+        .joinToString(" · ")
 
 /**
  * Produces a backup blob byte-for-byte compatible with Android's
@@ -88,7 +144,7 @@ internal object KeyExporter {
             }
         }
 
-        val jsonList = ArrayList<String>()
+        val items = ArrayList<ExportItem>()
         if (mode != ExportMode.NONE) {
             val backupKey = BackupKey().apply {
                 time = timeStr
@@ -98,21 +154,21 @@ internal object KeyExporter {
                     else -> BackupKey.APP_PASSWORD_HINT
                 }
             }
-            jsonList += gson.toJson(backupKey)
-            jsonList += gson.toJson(header)
+            items += backupKeyExportItem(backupKey, gson)
+            items += headerExportItem(header, gson)
         }
 
         try {
             for (key in signedKeys) {
                 val json = buildKeyJson(key, mode, pwdForKeys) ?: continue
-                jsonList += json
+                items += ExportItem(json = json, label = fidLabel(key.label, key.id), fileTag = key.id)
             }
         } finally {
             if (mode == ExportMode.RANDOM_PASSWORD) pwdForKeys.fill(Char.MIN_VALUE)
             // CURRENT_PASSWORD: caller still owns the array; don't wipe theirs.
         }
 
-        return ExportResult(BackupCodec.makeJsonListString(jsonList), randomPassword)
+        return ExportResult(BackupCodec.makeJsonListString(items.map { it.json }), randomPassword, items)
     }
 
     /**

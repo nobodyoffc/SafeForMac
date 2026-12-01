@@ -46,13 +46,17 @@ internal object MultisigExporter {
             tClass = "Multisign"
         }
 
-        val jsonList = ArrayList<String>()
-        jsonList += gson.toJson(header)
+        val items = ArrayList<ExportItem>()
+        items += headerExportItem(header, gson)
         for (group in groups) {
-            jsonList += gson.toJson(exportedFromDesktop(group))
+            items += ExportItem(
+                json = gson.toJson(exportedFromDesktop(group)),
+                label = fidLabel(group.label, group.id),
+                fileTag = group.id,
+            )
         }
 
-        return ExportResult(BackupCodec.makeJsonListString(jsonList), randomPassword = null)
+        return ExportResult(BackupCodec.makeJsonListString(items.map { it.json }), randomPassword = null, items = items)
     }
 
     private fun exportedFromDesktop(group: DesktopMultisig): ExportedMultisig =

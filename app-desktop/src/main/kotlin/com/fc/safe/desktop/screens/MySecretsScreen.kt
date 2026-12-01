@@ -50,6 +50,7 @@ import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
 import com.fc.safe.desktop.DesktopSecret
 import com.fc.safe.desktop.backup.ExportMode
+import com.fc.safe.desktop.backup.BackupCodec
 import com.fc.safe.desktop.backup.ExportResult
 import com.fc.safe.desktop.backup.SecretExporter
 import com.fc.safe.desktop.backup.SecretImporter
@@ -355,6 +356,16 @@ class MySecretsScreen : Screen {
                     if (imported.isEmpty()) {
                         error = tr("No secrets imported — check the JSON")
                         return@onSuccess
+                    }
+                    // A backup scanned code by code may be short a code or
+                    // two; the importer reads past the gap, so say what
+                    // didn't come through instead of failing quietly.
+                    BackupCodec.declaredItems(text)?.takeIf { imported.size < it }?.let { declared ->
+                        scope.launch {
+                            scaffoldState.snackbarHostState.showSnackbar(
+                                tr("Imported %s of %s items — the rest were missing or unreadable. Scan their codes and import again.", imported.size, declared)
+                            )
+                        }
                     }
                     scope.launch {
                         val existingIds = withContext(Dispatchers.IO) {

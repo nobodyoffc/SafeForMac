@@ -143,6 +143,8 @@ fun ExportMultisigsDialog(
                         ShowQrTextButton(
                             text = result.text,
                             title = tr("Exported multisigs"),
+                            items = result.items,
+                            fileBase = "multisigs",
                         )
                     }
                 }

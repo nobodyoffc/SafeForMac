@@ -10,8 +10,6 @@ import com.google.gson.JsonSyntaxException
 import core.crypto.Decryptor
 import core.crypto.KeyTools
 import utils.Hex
-import java.io.ByteArrayInputStream
-import java.io.InputStream
 import java.util.Base64
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -21,7 +19,7 @@ import java.util.Locale
  * [DesktopKeyInfo] records ready for local persistence.
  *
  * Parse flow (matches Android `FcEntityImporter` + `BackupUtils.readBackup`):
- *   1. Walk the stream with [BackupCodec.readOneJsonFromInputStream].
+ *   1. Walk the text with [BackupCodec.splitJsonObjects].
  *   2. Classify each JSON as [BackupKey] / [BackupHeader] /
  *      [ExportedKeyInfo]. (CryptoDataByte-shaped blobs — used by the
  *      Android Secret backup format — are ignored here; key exports
@@ -40,24 +38,15 @@ internal object KeyImporter {
     class PasswordRequired(val pendingBlob: String) :
         RuntimeException("Encrypted export — password required to decrypt prikeyCipher")
 
-    fun importText(text: String, password: String?): List<DesktopKeyInfo> =
-        ByteArrayInputStream(text.toByteArray(Charsets.UTF_8)).use {
-            importStream(it, password, textBlobForRetry = text)
-        }
-
-    private fun importStream(
-        input: InputStream,
-        password: String?,
-        textBlobForRetry: String,
-    ): List<DesktopKeyInfo> {
+    fun importText(text: String, password: String?): List<DesktopKeyInfo> {
+        val textBlobForRetry = text
         val backupKeys = ArrayList<BackupKey>()
         val headers = ArrayList<BackupHeader>()
         val keyEntries = ArrayList<ExportedKeyInfo>()
 
-        while (true) {
-            val jsonBytes = BackupCodec.readOneJsonFromInputStream(input) ?: break
-            val json = String(jsonBytes, Charsets.UTF_8).trim()
-            if (json.isEmpty()) continue
+        // Recovers past a cut or missing QR part, so one lost code
+        // costs only its own item (see BackupCodec.splitJsonObjects).
+        for (json in BackupCodec.splitJsonObjects(text)) {
             classify(json, backupKeys, headers, keyEntries)
         }
 

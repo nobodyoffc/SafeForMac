@@ -5,7 +5,6 @@ import core.crypto.CryptoDataByte
 import core.crypto.Decryptor
 import core.crypto.EncryptType
 import core.crypto.KeyTools
-import java.io.ByteArrayInputStream
 import java.util.Base64
 
 /**
@@ -127,18 +126,8 @@ internal object KeyInputDetector {
         return Kind.BACKUP
     }
 
-    private fun readJsonObjects(text: String): List<String> {
-        val objects = ArrayList<String>()
-        runCatching {
-            ByteArrayInputStream(text.toByteArray(Charsets.UTF_8)).use { input ->
-                while (true) {
-                    val json = BackupCodec.readOneJsonFromInputStream(input) ?: break
-                    objects += String(json, Charsets.UTF_8)
-                }
-            }
-        }
-        return objects
-    }
+    /** The same object reader the importers use, so both agree on what a backup holds. */
+    private fun readJsonObjects(text: String): List<String> = BackupCodec.splitJsonObjects(text)
 
     private fun parseCipherJson(json: String): CryptoDataByte? =
         runCatching { withCipher(CryptoDataByte.fromJson(json)) }.getOrNull()

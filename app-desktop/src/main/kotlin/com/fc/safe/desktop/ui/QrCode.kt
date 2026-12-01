@@ -8,6 +8,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import com.fc.safe.desktop.qr.QrDecode
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.common.BitMatrix
@@ -39,9 +40,28 @@ private val QR_HINTS = mapOf(
  * job, and a 33×33 matrix beats a 256×256 one by ~60× on the per-cell
  * draw loop.
  */
-fun encodeQrMatrix(text: String): BitMatrix? =
-    runCatching { QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, 0, 0, QR_HINTS) }
-        .getOrNull()
+fun encodeQrMatrix(text: String): BitMatrix? {
+    val first = encodeWith(text, QR_HINTS) ?: return null
+    if (readsBack(first, text)) return first
+    // ZXing's own pick of mask pattern can, rarely, lay out modules its
+    // finder-pattern detector then cannot locate — a 398-byte Chinese
+    // chunk at mask 0 failed at every render scale but one. Phones that
+    // scan with ZXing (Android Safe) would fail on it too. The mask
+    // changes only the layout, never the data, and every reader handles
+    // all eight, so take the first one that reads back.
+    for (mask in 0 until 8) {
+        val m = encodeWith(text, QR_HINTS + (EncodeHintType.QR_MASK_PATTERN to mask)) ?: continue
+        if (readsBack(m, text)) return m
+    }
+    return first
+}
+
+private fun encodeWith(text: String, hints: Map<EncodeHintType, Any>): BitMatrix? =
+    runCatching { QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, 0, 0, hints) }.getOrNull()
+
+/** The matrix, drawn at a modest scale, decodes to [text] with the scan-side reader. */
+private fun readsBack(matrix: BitMatrix, text: String): Boolean =
+    runCatching { QrDecode.decode(qrMatrixToImage(matrix, scale = 4)) == text }.getOrDefault(false)
 
 /**
  * Draws a QR code for [text] at the size of this composable. Renders

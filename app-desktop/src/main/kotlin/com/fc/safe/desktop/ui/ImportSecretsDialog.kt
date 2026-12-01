@@ -93,7 +93,7 @@ fun ImportSecretsDialog(
                     modifier = Modifier.fillMaxWidth().weight(1f),
                     trailingIcon = {
                         QrScanTrailingIcon(
-                            onDecoded = { text = it.trim(); scanError = null },
+                            onDecoded = { text = appendScanned(text, it); scanError = null },
                             onError = { scanError = it },
                             enabled = !busy && !awaitingPassword,
                             tooltip = tr("Scan a secrets backup QR code"),
@@ -103,6 +103,7 @@ fun ImportSecretsDialog(
                 scanError?.let {
                     Text(it, color = MaterialTheme.colors.error, style = MaterialTheme.typography.caption)
                 }
+                BackupScanProgress(text)
                 Spacer(Modifier.height(8.dp))
 
                 OutlinedTextField(

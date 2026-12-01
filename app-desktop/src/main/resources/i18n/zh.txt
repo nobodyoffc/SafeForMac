@@ -1738,6 +1738,54 @@ Show QR
 Split into %s codes — scan them in order.
 已拆分为 %s 个二维码——请按顺序扫描。
 
+%s items in %s codes. Each item starts on its own code, so a lost code loses only that item.
+%s 项，共 %s 个二维码。每项从新的二维码开始，丢失一个码只影响该项。
+
+Density:
+密度：
+
+%s (%s B)
+%s（%sB）
+
+Easy
+易扫
+
+Standard
+标准
+
+Dense
+紧凑
+
+Item %s of %s · %s
+第 %s / %s 项 · %s
+
+Part %s of %s of this item — scan all its parts, in order.
+本项第 %s / %s 部分——请按顺序扫完全部部分。
+
+Not encrypted, and some items span several codes: if a middle code is lost, that item imports cut short without warning. Keep every code, or pick Dense.
+未加密，且有的项跨多个码：若丢了中间的码，该项会被截断导入而不报错。请保留所有码，或选“紧凑”。
+
+Code %s of %s
+第 %s / %s 个码
+
+Backup header
+备份头
+
+Password hint
+密码提示
+
+%s of %s items read
+已读取 %s / %s 项
+
+%s items read
+已读取 %s 项
+
+ · the last item needs its next part
+ · 最后一项还缺下一部分
+
+Imported %s of %s items — the rest were missing or unreadable. Scan their codes and import again.
+已导入 %s / %s 项——其余缺失或无法读取。请扫描它们的二维码后再次导入。
+
 ‹ Prev
 ‹ 上一个
 
@@ -1759,8 +1807,8 @@ Save PNG…
 Save QR code
 保存二维码
 
-Saved %s.png
-已保存 %s.png
+Saved %s
+已保存 %s
 
 Saved %s of %s codes
 已保存 %s / %s 个二维码
@@ -1789,8 +1837,8 @@ From camera (ScanQR)…
 From camera (install ScanQR.app)
 从相机（需安装 ScanQR.app）
 
-Pick a QR image
-选择二维码图片
+Pick QR images
+选择二维码图片（可多选）
 
 ScanQR not installed at %s
 %s 处未安装 ScanQR
