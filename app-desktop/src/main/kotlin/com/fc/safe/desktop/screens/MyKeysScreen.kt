@@ -79,6 +79,7 @@ import com.fc.safe.desktop.backup.KeyImporter
 import com.fc.safe.desktop.ui.ExportKeysDialog
 import com.fc.safe.desktop.ui.ImportKeyDialog
 import com.fc.safe.desktop.ui.ImportKeyRequest
+import com.fc.safe.desktop.ui.MnemonicKeyDialog
 import com.fc.safe.desktop.ui.PhraseKeyDialog
 import com.fc.safe.platform.macos.WalletSession
 import db.LocalDB
@@ -110,6 +111,7 @@ class MyKeysScreen : Screen {
         var revealPrikeyHex by remember { mutableStateOf<String?>(null) }
         var pendingReveal by remember { mutableStateOf<DesktopKeyInfo?>(null) }
         var showPhrase by remember { mutableStateOf(false) }
+        var showMnemonic by remember { mutableStateOf(false) }
         var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
         var showExport by remember { mutableStateOf(false) }
         var showImport by remember { mutableStateOf(false) }
@@ -187,6 +189,40 @@ class MyKeysScreen : Screen {
                 built.onFailure { t ->
                     log.warn("Add key by phrase failed", t)
                     error = t.message ?: tr("Invalid input")
+                    busy = false
+                }
+            }
+        }
+
+        /**
+         * Keys ported from a mnemonic. A key already here keeps its own label;
+         * the rest are saved in one write and the dialog closes.
+         */
+        fun submitMnemonic(picked: List<Pair<ByteArray, String?>>) {
+            error = null
+            busy = true
+            scope.launch {
+                try {
+                    val built = withContext(Dispatchers.Default) {
+                        picked.map { (prikey, label) -> buildKeyFromPrikey32(prikey, label) }
+                    }
+                    val skipped = withContext(Dispatchers.IO) {
+                        val db: LocalDB<DesktopKeyInfo> =
+                            WalletSession.openDb(KEYS_DB_NAME, DesktopKeyInfo::class.java)
+                        val fresh = built.filter { db.get(it.id)?.prikeyCipher == null }
+                        fresh.forEach { db.put(it.id, it) }
+                        db.commit()
+                        built.size - fresh.size
+                    }
+                    refresh()
+                    showMnemonic = false
+                    if (skipped > 0) {
+                        scaffoldState.snackbarHostState.showSnackbar(tr("%s already here, skipped", skipped))
+                    }
+                } catch (t: Throwable) {
+                    log.warn("Import mnemonic failed", t)
+                    error = tr("Save failed: %s", t.message)
+                } finally {
                     busy = false
                 }
             }
@@ -415,6 +451,7 @@ class MyKeysScreen : Screen {
                             onImport = { error = null; showImport = true },
                             onFindNice = { navigator.push(NewKeysScreen(findNice = true)) },
                             onPhrase = { error = null; showPhrase = true },
+                            onMnemonic = { error = null; showMnemonic = true },
                             onRandom = { navigator.push(NewKeysScreen(findNice = false)) },
                         )
                     } else {
@@ -444,7 +481,7 @@ class MyKeysScreen : Screen {
                     }
                 }
 
-                error?.takeUnless { showImport || showPhrase }?.let {
+                error?.takeUnless { showImport || showPhrase || showMnemonic }?.let {
                     Text(
                         it,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
@@ -529,6 +566,15 @@ class MyKeysScreen : Screen {
                 error = error,
                 onSubmit = ::submitPhrase,
                 onDismiss = { if (!busy) { showPhrase = false; error = null } },
+            )
+        }
+
+        if (showMnemonic) {
+            MnemonicKeyDialog(
+                busy = busy,
+                error = error,
+                onSubmit = ::submitMnemonic,
+                onDismiss = { if (!busy) { showMnemonic = false; error = null } },
             )
         }
 
@@ -653,6 +699,7 @@ private fun AddNewKeyMenu(
     onImport: () -> Unit,
     onFindNice: () -> Unit,
     onPhrase: () -> Unit,
+    onMnemonic: () -> Unit,
     onRandom: () -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -676,6 +723,7 @@ private fun AddNewKeyMenu(
             DropdownMenuItem(onClick = { expanded = false; onImport() }) { Text(tr("Import keys…")) }
             DropdownMenuItem(onClick = { expanded = false; onFindNice() }) { Text(tr("Find a nice FID…")) }
             DropdownMenuItem(onClick = { expanded = false; onPhrase() }) { Text(tr("Input phrase…")) }
+            DropdownMenuItem(onClick = { expanded = false; onMnemonic() }) { Text(tr("Import mnemonic…")) }
             DropdownMenuItem(onClick = { expanded = false; onRandom() }) { Text(tr("Random keys…")) }
         }
     }

@@ -10,6 +10,7 @@ import cafe.adriel.voyager.navigator.Navigator
 import com.fc.safe.desktop.screens.NewKeysScreen
 import com.fc.safe.desktop.screens.SecurityGuidelinesScreen
 import com.fc.safe.desktop.ui.ImportKeyDialog
+import com.fc.safe.desktop.ui.MnemonicKeyDialog
 import com.fc.safe.desktop.ui.PhraseKeyDialog
 import core.crypto.Encryptor
 import core.crypto.Kdf
@@ -37,14 +38,21 @@ fun main() {
         .encryptByPassword(prikey.copyOf(), "correct horse".toCharArray()).toJson()
 
     val out = File("build/import-key-smoke").apply { mkdirs() }
-    fun shot(name: String, content: @Composable () -> Unit) {
-        val scene = ImageComposeScene(width = 640, height = 600) {
+    fun shot(name: String, height: Int = 600, settleMs: Long = 0, content: @Composable () -> Unit) {
+        val scene = ImageComposeScene(width = 640, height = height) {
             Surface(modifier = Modifier.fillMaxSize()) { content() }
         }
         try {
-            // Two frames: the dialog layer is laid out on the first.
+            // Two frames: the dialog layer is laid out on the first. A dialog
+            // that derives in the background gets more frames, in real time.
             scene.render()
-            val data = scene.render(16_000_000).encodeToData(EncodedImageFormat.PNG) ?: error("PNG encode failed")
+            var t = 16_000_000L
+            while (t / 1_000_000 < settleMs) {
+                Thread.sleep(50)
+                scene.render(t)
+                t += 50_000_000L
+            }
+            val data = scene.render(t).encodeToData(EncodedImageFormat.PNG) ?: error("PNG encode failed")
             File(out, "$name.png").writeBytes(data.bytes)
         } finally {
             scene.close()
@@ -70,5 +78,14 @@ fun main() {
     shot("10-random-keys") { Navigator(NewKeysScreen(findNice = false)) }
     shot("11-find-nice-fid") { Navigator(NewKeysScreen(findNice = true)) }
     shot("12-guidelines") { Navigator(SecurityGuidelinesScreen()) }
+    shot("13-mnemonic-empty", height = 900) { MnemonicKeyDialog(busy = false, error = null, onSubmit = {}, onDismiss = {}) }
+    shot("14-mnemonic-bad-checksum", height = 900) {
+        MnemonicKeyDialog(busy = false, error = null, onSubmit = {}, onDismiss = {},
+            initialPhrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon")
+    }
+    shot("15-mnemonic-addresses", height = 1100, settleMs = 1500) {
+        MnemonicKeyDialog(busy = false, error = null, onSubmit = {}, onDismiss = {},
+            initialPhrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about")
+    }
     println("wrote ${out.absolutePath}")
 }

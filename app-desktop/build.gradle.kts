@@ -173,6 +173,14 @@ tasks.register<JavaExec>("totpSmoke") {
     classpath = sourceSets["main"].runtimeClasspath
 }
 
+// BIP39 / BIP32 / wallet-address vectors for Import mnemonic.
+tasks.register<JavaExec>("mnemonicSmoke") {
+    group = "verification"
+    description = "Validate BIP39/BIP32 derivation and wallet addresses against published vectors"
+    mainClass.set("com.fc.safe.desktop.MnemonicSmokeKt")
+    classpath = sourceSets["main"].runtimeClasspath
+}
+
 // Phase 2 secret-backup interop smoke: Android-shaped Secret export
 // envelope + BackupCodec walk + CryptoDataStr decrypt round-trip.
 tasks.register<JavaExec>("secretBackupInteropSmoke") {

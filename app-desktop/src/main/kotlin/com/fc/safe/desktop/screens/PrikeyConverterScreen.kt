@@ -38,7 +38,7 @@ import core.crypto.KeyTools
 import utils.Hex
 
 /**
- * Accepts a private key in one of {mnemonic, hex, WIF} and emits it
+ * Accepts a private key in one of {24 words, hex, WIF} and emits it
  * in a user-chosen target format. Mirrors Android's
  * `PrikeyConverterActivity`. Radio output (one format at a time)
  * rather than show-all on purpose — a raw prikey in every form
@@ -54,7 +54,10 @@ private enum class PrikeyTarget(val display: String) {
     HEX(tr("Hex (32 bytes)")),
     WIF_COMPRESSED(tr("WIF compressed")),
     WIF_LEGACY(tr("WIF legacy (uncompressed)")),
-    MNEMONIC(tr("Mnemonic (12 words)")),
+    // The 32-byte key itself written as 24 BIP39 words. Not a wallet's
+    // mnemonic, whose keys are derived from it: those go through Import
+    // mnemonic in My Keys.
+    MNEMONIC(tr("Key as 24 words (not a wallet phrase)")),
 }
 
 class PrikeyConverterScreen : Screen {
@@ -67,19 +70,23 @@ class PrikeyConverterScreen : Screen {
         var target by remember { mutableStateOf(PrikeyTarget.WIF_COMPRESSED) }
         var result by remember { mutableStateOf("") }
         var error by remember { mutableStateOf<String?>(null) }
+        var note by remember { mutableStateOf<String?>(null) }
 
         fun convert() {
             error = null
+            note = null
             result = ""
             val key = input.trim()
             if (key.isEmpty()) return
             try {
-                // Mnemonic → bytes takes priority when input looks like 12/24 words.
+                // 24 words are read as the key itself. 12 words hold only 16
+                // bytes, which is no key at all.
                 val words = key.split(Regex("\\s+"))
-                val bytes: ByteArray = if (words.size == 12 || words.size == 24) {
+                val bytes: ByteArray = if (words.size == 24) {
                     runCatching { KeyTools.mnemonicToBytes(key) }.getOrNull()
+                        ?.also { note = tr("These 24 words were read as the key itself, not as a wallet's mnemonic. To port keys from a wallet's phrase, use Import mnemonic in My Keys.") }
                         ?: KeyTools.getPrikey32(key)
-                        ?: run { error = tr("Not a valid mnemonic or key"); return }
+                        ?: run { error = tr("Not 24 valid words or a key"); return }
                 } else {
                     KeyTools.getPrikey32(key)
                         ?: run { error = tr("Not a valid hex/WIF private key"); return }
@@ -114,7 +121,7 @@ class PrikeyConverterScreen : Screen {
                     value = input,
                     onValueChange = { input = it; error = null },
                     label = tr("Private key input"),
-                    placeholder = tr("Mnemonic (12 / 24 words), 64-char hex, or WIF"),
+                    placeholder = tr("Key as 24 words, 64-char hex, or WIF"),
                     heightDp = 120,
                     onClear = { input = ""; result = ""; error = null },
                     enableQr = true,
@@ -148,6 +155,10 @@ class PrikeyConverterScreen : Screen {
                 error?.let {
                     Spacer(Modifier.height(8.dp))
                     Text(it, color = MaterialTheme.colors.error)
+                }
+                note?.let {
+                    Spacer(Modifier.height(8.dp))
+                    Text(it, style = MaterialTheme.typography.caption)
                 }
 
                 Spacer(Modifier.height(16.dp))
