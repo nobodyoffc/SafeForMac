@@ -36,6 +36,7 @@ import com.fc.safe.desktop.ui.KeyPickerDialog
 import com.fc.safe.desktop.ui.KeyPickerFilter
 import com.fc.safe.desktop.ui.SafeButton
 import com.fc.safe.platform.macos.WalletSession
+import core.crypto.Algorithm.Bitcore
 import core.crypto.CryptoDataByte
 import core.crypto.Decryptor
 import core.crypto.EncryptType
@@ -175,7 +176,7 @@ class DecryptScreen : Screen {
  * - For asymmetric decrypt with a picked wallet key, resolves the raw
  *   prikey via [WalletSession] and wipes it immediately after use.
  */
-private fun decryptOne(
+internal fun decryptOne(
     cipher: String,
     typedKey: String,
     pickedKey: DesktopKeyInfo?,
@@ -219,10 +220,11 @@ private fun parseCipher(cipher: String): CryptoDataByte? {
     if (trimmed.startsWith("{")) {
         return runCatching { CryptoDataByte.fromJson(trimmed) }.getOrNull()
     }
-    // Fall back to base64 bundle
-    return runCatching {
-        CryptoDataByte.fromBundle(Base64.getDecoder().decode(trimmed))
-    }.getOrNull()
+    // Fall back to base64: an FC bundle, else a raw Bitcore ECIES encbuf
+    // (EC point || iv || cipher || HMAC), as Android's Decrypt tool accepts.
+    val bytes = runCatching { Base64.getDecoder().decode(trimmed) }.getOrNull() ?: return null
+    return runCatching { CryptoDataByte.fromBundle(bytes) }.getOrNull()
+        ?: runCatching { Bitcore.cipherToCryptoDataByte(bytes) }.getOrNull()
 }
 
 private fun completeDecrypt(cdb: CryptoDataByte): String {

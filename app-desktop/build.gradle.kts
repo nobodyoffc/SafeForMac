@@ -262,3 +262,11 @@ tasks.register<JavaExec>("scanFieldRenderSmoke") {
     mainClass.set("com.fc.safe.desktop.ScanFieldRenderSmokeKt")
     classpath = sourceSets["main"].runtimeClasspath
 }
+
+// A raw Bitcore ECIES cipher through the Decrypt screen's parse + dispatch.
+tasks.register<JavaExec>("bitcoreDecryptSmoke") {
+    group = "verification"
+    description = "Decrypt a raw Bitcore ECIES cipher the way the Decrypt screen does"
+    mainClass.set("com.fc.safe.desktop.BitcoreDecryptSmokeKt")
+    classpath = sourceSets["main"].runtimeClasspath
+}
