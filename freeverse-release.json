@@ -6,7 +6,7 @@
       "protocols": ["FBP0", "FTSP0", "FVEP0"] }
   ],
   "apps": [
-    { "stdName": "SafeForMac", "asset": "Safe-*.dmg", "os": "macos", "types": ["wallet", "offline"],
+    { "stdName": "SafeForMac", "asset": "Safe-*.dmg", "local": "app-desktop/build/compose/binaries/main/dmg/Safe-*.dmg", "os": "macos", "types": ["wallet", "offline"],
       "localNames": { "en": "Safe for macOS" },
       "desc": "Safe for macOS: offline key management, transaction and multisig signing, secrets and TOTP for Freecash.",
       "codes": ["SafeForMac", "FC-JDK"], "protocols": ["FBP0", "FTSP0", "FVEP0"] }
