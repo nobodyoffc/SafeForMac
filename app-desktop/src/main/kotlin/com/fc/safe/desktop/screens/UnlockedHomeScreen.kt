@@ -159,7 +159,6 @@ class UnlockedHomeScreen(
                                 items = listOf(
                                     tr("Create TX") to { navigator.push(CreateTxScreen()) },
                                     tr("Import TX info") to { navigator.push(ImportTxInfoScreen()) },
-                                    tr("Sign TX") to { navigator.push(SignTxScreen()) },
                                     tr("Create multisig TX") to { navigator.push(CreateMultisigTxScreen()) },
                                     tr("Sign multisig TX") to { navigator.push(SignMultisigTxScreen()) },
                                     tr("Build multisig TX") to { navigator.push(BuildMultisigTxScreen()) },

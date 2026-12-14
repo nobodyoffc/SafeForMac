@@ -306,6 +306,13 @@ private fun pickQrFiles(): List<File> {
 internal fun appendScanned(current: String, scanned: String): String =
     if (current.trimStart().startsWith("{")) current + scanned else scanned.trim()
 
+/** Text that starts a JSON object but doesn't parse yet: a request still missing parts. */
+internal fun isUnfinishedJson(text: String): Boolean {
+    val trimmed = text.trim()
+    if (!trimmed.startsWith("{")) return false
+    return runCatching { com.google.gson.JsonParser.parseString(trimmed).asJsonObject }.isFailure
+}
+
 /**
  * Walk AWT's window list for any visible Frame to parent [FileDialog]
  * on. Null is fine — AWT falls back to a detached dialog.

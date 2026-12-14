@@ -128,6 +128,13 @@ compose.desktop {
 }
 
 // Phase 0 smoke test: FC-JDK key-gen + sign + verify on the combined classpath.
+// Other chains: Safe for Android's signing vectors, byte for byte.
+tasks.register<JavaExec>("chainVectorsSmoke") {
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass.set("com.fc.safe.desktop.ChainVectorsSmokeKt")
+    workingDir = rootProject.projectDir
+}
+
 tasks.register<JavaExec>("smokeTest") {
     group = "verification"
     description = "Run FC-JDK crypto smoke test with Compose deps on classpath"
@@ -269,4 +276,12 @@ tasks.register<JavaExec>("bitcoreDecryptSmoke") {
     description = "Decrypt a raw Bitcore ECIES cipher the way the Decrypt screen does"
     mainClass.set("com.fc.safe.desktop.BitcoreDecryptSmokeKt")
     classpath = sourceSets["main"].runtimeClasspath
+}
+
+tasks.register<JavaExec>("chainReviewSmoke") {
+    group = "verification"
+    description = "Review BCH, BTC, DOGE and USDT requests from the vectors; render to build/chain-review.png"
+    mainClass.set("com.fc.safe.desktop.ChainReviewRenderSmokeKt")
+    classpath = sourceSets["main"].runtimeClasspath
+    workingDir = rootProject.projectDir
 }

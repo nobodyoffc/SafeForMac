@@ -76,6 +76,12 @@ fun CryptoIoBlock(
     enableMakeQr: Boolean = false,
     /** Dialog title for [enableMakeQr]; defaults to the field's label. */
     makeQrTitle: String? = null,
+    /**
+     * A request split over several codes (MyCoins' QR pages): while the
+     * field holds an unfinished JSON object, a scan is its next part and
+     * is added to it, untrimmed; otherwise a scan replaces the field.
+     */
+    appendJsonParts: Boolean = false,
 ) {
     val clipboard = LocalClipboardManager.current
     val effectivePaste = onPaste ?: if (!readOnly && enabled) {
@@ -117,7 +123,11 @@ fun CryptoIoBlock(
                             }
                             if (showScanIcon) {
                                 QrScanIconButton(
-                                    onDecoded = onValueChange,
+                                    onDecoded = { scanned ->
+                                        onValueChange(
+                                            if (appendJsonParts && isUnfinishedJson(value)) value + scanned else scanned,
+                                        )
+                                    },
                                     onError = { msg -> onQrError?.invoke(msg) },
                                 )
                             }

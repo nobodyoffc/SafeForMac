@@ -21,6 +21,8 @@ import static core.crypto.KeyTools.prikeyToFid;
 
 import constants.Constants;
 import core.fch.RawTxInfo;
+import com.fc.safe.desktop.chain.SegwitTx;
+import com.fc.safe.desktop.chain.TxChain;
 import data.fcData.ReplyBody;
 import data.fchData.Cash;
 import data.fchData.Multisig;
@@ -186,6 +188,12 @@ public class TxHandler {
             log.error("The sender is absent.");
             return null;
         }
+        TxChain chain = TxChain.of(ChainRawTxInfo.chainOf(rawTxInfo));
+        ChainProblem problem = checkChainRequest(rawTxInfo);
+        if (chain == null || problem != null) {
+            log.error("Refused " + ChainRawTxInfo.chainOf(rawTxInfo) + " request: " + problem);
+            return null;
+        }
 
         // Track CLTV outputs to append to opReturn
 
@@ -244,6 +252,9 @@ public class TxHandler {
                 Script p2shScript = ScriptBuilder.createP2SHOutputScript(redeemScript);
                 transaction.addOutput(Coin.valueOf(value), p2shScript);
 
+            } else if (chain != TxChain.FCH) {
+                // BCH: P2PKH or P2SH by the CashAddr type; checkChainRequest has parsed it already
+                transaction.addOutput(Coin.valueOf(value), chain.outputScript(output.getOwner()));
             } else {
                 // Regular P2PKH output (no time lock, no multisig)
                 transaction.addOutput(Coin.valueOf(value), Address.fromBase58(mainNetwork, output.getOwner()));
@@ -261,11 +272,15 @@ public class TxHandler {
         }
 
         long change = totalMoney - totalOutput - feeResult.fee();
-        if (change > Constants.DustInSatoshi) {
+        if (change > chain.dust()) {
             // Change output is ALWAYS regular P2PKH (not time-locked), sent back to sender immediately
             // This ensures the sender can spend the change immediately, even in CLTV transactions
-            transaction.addOutput(Coin.valueOf(change), Address.fromBase58(mainNetwork, rawTxInfo.getChangeTo()));
-            log.debug( "Added change output: " + change + " satoshis to " + rawTxInfo.getChangeTo());
+            if (chain != TxChain.FCH) {
+                transaction.addOutput(Coin.valueOf(change), chain.outputScript(rawTxInfo.getChangeTo()));
+            } else {
+                transaction.addOutput(Coin.valueOf(change), Address.fromBase58(mainNetwork, rawTxInfo.getChangeTo()));
+            }
+            log.debug("Added change output: " + change + " satoshis to " + rawTxInfo.getChangeTo());
         } else {
             log.debug( "No change output: change=" + change + " satoshis (below dust threshold)");
         }
@@ -284,12 +299,120 @@ public class TxHandler {
         return transaction;
     }
 
+    /** Why a request for a chain other than FCH can't be signed. */
+    public enum ChainProblem {
+        UNKNOWN_CHAIN, NO_INPUT, MULTISIG, SCRIPT_INPUT, SCRIPT_OUTPUT, BAD_INPUT, BAD_OUTPUT_ADDRESS,
+        DUST_OUTPUT, BAD_CHANGE_ADDRESS, FEE_TOO_LOW, FEE_TOO_HIGH, NOT_ENOUGH,
+        /** BTC classic or DOGE: an input without its previous TX. */
+        PREV_TX_MISSING,
+        /** BTC classic or DOGE: a previous TX that isn't the input's: other txid, index, value or script. */
+        PREV_TX_MISMATCH
+    }
+
+    /**
+     * Null when Safe can build and sign the request, else why not. FCH requests always pass
+     * here: their checks are the ones {@link #createTx} has always made. Other chains are plain
+     * P2PKH spends: no multisig, no CLTV, no P2SH inputs, every address in that chain's format.
+     */
+    public static ChainProblem checkChainRequest(RawTxInfo rawTxInfo) {
+        TxChain chain = TxChain.of(ChainRawTxInfo.chainOf(rawTxInfo));
+        if (chain == null) return ChainProblem.UNKNOWN_CHAIN;
+        if (chain == TxChain.FCH) return null;
+
+        List<Cash> inputs = rawTxInfo.getInputs();
+        if (inputs == null || inputs.isEmpty()) return ChainProblem.NO_INPUT;
+        if (ChainRawTxInfo.isMultisig(rawTxInfo)) return ChainProblem.MULTISIG;
+        long totalIn = 0;
+        for (Cash in : inputs) {
+            if ((in.getRedeemScript() != null && !in.getRedeemScript().isEmpty()) || in.getLockTime() != null) {
+                return ChainProblem.SCRIPT_INPUT;
+            }
+            if (in.getValue() == null || in.getValue() <= 0 || in.getBirthIndex() == null || in.getBirthIndex() < 0
+                    || in.getBirthTxId() == null || !in.getBirthTxId().matches("[0-9a-fA-F]{64}")) {
+                return ChainProblem.BAD_INPUT;
+            }
+            if (chain == TxChain.BTC || chain == TxChain.DOGE) {
+                // Each input must say what it is: on BTC the key's bc1q… coin or its classic 1…
+                // coin, on DOGE its D… coin; a legacy-signed one comes with its previous TX.
+                if (in.getOwner() == null || chain.anyKeyHash160(in.getOwner()) == null) return ChainProblem.BAD_INPUT;
+                if (chain.isLegacyInput(in.getOwner())) {
+                    ChainProblem p = checkPrevTx(chain, in, ChainRawTxInfo.prevTxsOf(rawTxInfo));
+                    if (p != null) return p;
+                }
+            } else if (in.getOwner() != null && !chain.isKeyAddress(in.getOwner())) {
+                return ChainProblem.BAD_INPUT;
+            }
+            totalIn += in.getValue();
+        }
+
+        if ((chain == TxChain.BTC || chain == TxChain.DOGE) && rawTxInfo.getOpReturn() != null && !rawTxInfo.getOpReturn().isEmpty()) {
+            return ChainProblem.SCRIPT_OUTPUT;
+        }
+
+        long totalOut = 0;
+        if (rawTxInfo.getOutputs() != null) {
+            for (Cash out : rawTxInfo.getOutputs()) {
+                if ((out.getRedeemScript() != null && !out.getRedeemScript().isEmpty()) || out.getLockTime() != null) {
+                    return ChainProblem.SCRIPT_OUTPUT;
+                }
+                if (chain.outputScript(out.getOwner()) == null) return ChainProblem.BAD_OUTPUT_ADDRESS;
+                if (out.getValue() == null || out.getValue() <= chain.dust()) return ChainProblem.DUST_OUTPUT;
+                totalOut += out.getValue();
+            }
+        }
+
+        String changeTo = rawTxInfo.getChangeTo() != null ? rawTxInfo.getChangeTo()
+                : rawTxInfo.getSender() != null ? rawTxInfo.getSender() : inputs.get(0).getOwner();
+        if (changeTo == null || !chain.isKeyAddress(changeTo)) return ChainProblem.BAD_CHANGE_ADDRESS;
+
+        Double feeRate = rawTxInfo.getFeeRate();
+        if (feeRate != null && feeRate > 0) {
+            if (feeRate < chain.minFeeRate() - 1e-12) return ChainProblem.FEE_TOO_LOW;
+            if (chain.maxFeeRate() > 0 && feeRate > chain.maxFeeRate() + 1e-12) return ChainProblem.FEE_TOO_HIGH;
+        }
+        if (totalOut >= totalIn) return ChainProblem.NOT_ENOUGH;
+        return null;
+    }
+
+    /**
+     * A legacy-signed input (BTC classic, DOGE): its previous TX must hash to the input's txid,
+     * and its output at the input's index must hold exactly the input's value, paid to the
+     * input's address.
+     */
+    static ChainProblem checkPrevTx(TxChain chain, Cash in, Map<String, String> prevTxs) {
+        String hex = null;
+        if (prevTxs != null) {
+            for (Map.Entry<String, String> e : prevTxs.entrySet()) {
+                if (in.getBirthTxId().equalsIgnoreCase(e.getKey())) hex = e.getValue();
+            }
+        }
+        if (hex == null) return ChainProblem.PREV_TX_MISSING;
+        SegwitTx prev;
+        try {
+            prev = SegwitTx.parse(hex);
+        } catch (Exception e) {
+            return ChainProblem.PREV_TX_MISMATCH;
+        }
+        if (!prev.txid().equalsIgnoreCase(in.getBirthTxId())) return ChainProblem.PREV_TX_MISMATCH;
+        int index = in.getBirthIndex();
+        if (index >= prev.outputs.size()) return ChainProblem.PREV_TX_MISMATCH;
+        SegwitTx.Output out = prev.outputs.get(index);
+        if (out.value != in.getValue()) return ChainProblem.PREV_TX_MISMATCH;
+        org.bitcoinj.script.Script want = chain.outputScript(in.getOwner());
+        if (want == null || !java.util.Arrays.equals(want.getProgram(), out.script)) return ChainProblem.PREV_TX_MISMATCH;
+        return null;
+    }
 
     public static FeeResult calcFee(RawTxInfo rawTxInfo) {
         // Get fee rate, use default if not set
         double feeRate = (rawTxInfo.getFeeRate() != null && rawTxInfo.getFeeRate() > 0)
             ? rawTxInfo.getFeeRate() : DEFAULT_FEE_RATE;
-        long feeRateLong = (long) (feeRate / 1000 * COIN_TO_SATOSHI);
+        TxChain chain = TxChain.of(ChainRawTxInfo.chainOf(rawTxInfo));
+        if (chain == null) return new FeeResult(null, null, null);
+        // Rounded on other chains: truncating turns e.g. 0.00007 coin/KB into 6 sat/byte, not 7.
+        long feeRateLong = chain == TxChain.FCH ? (long) (feeRate / 1000 * COIN_TO_SATOSHI)
+                : Math.round(feeRate / 1000 * COIN_TO_SATOSHI);
+        long dust = chain.dust();
 
         // Process outputs to determine P2SH outputs and build opReturn
         byte[] finalOpReturnBytes = (rawTxInfo.getOpReturn() != null && !rawTxInfo.getOpReturn().isEmpty())
@@ -302,7 +425,9 @@ public class TxHandler {
         if (rawTxInfo.getOutputs() != null && !rawTxInfo.getOutputs().isEmpty()) {
             for (Cash output : rawTxInfo.getOutputs()) {
                 totalOutputValue += output.getValue();
-                if (output.getRedeemScript()!=null ) {
+                if (chain != TxChain.FCH) {
+                    totalOutputSize += chain.outputSize(output.getOwner());
+                } else if (output.getRedeemScript()!=null ) {
                     // P2SH output: 8 value + 1 scriptLen + 23 P2SH script = 32 bytes
                     totalOutputSize += 32;
                     P2SH p2SHInfo = new P2SH(output.getRedeemScript());//P2SH.p2shFromSendTo(output);
@@ -395,13 +520,13 @@ public class TxHandler {
                     totalInputSize += calculateP2SHInputSize(p2SH);
                 }
             } else {
-                // Regular P2PKH input: ~141 bytes
-                totalInputSize += 141;
+                // Regular P2PKH input: ~141 bytes; BTC P2WPKH: 68 vbytes
+                totalInputSize += chain != TxChain.FCH ? chain.inputSize(input.getOwner()) : 141;
             }
         }
 
         // Calculate total transaction size
-        long baseLength = 10; // Version(4) + input count(1) + output count(1) + locktime(4)
+        long baseLength = chain.baseSize(); // Version(4) + input count(1) + output count(1) + locktime(4) [+ SegWit marker]
 
         // CRITICAL FIX: Determine change output size based on changeTo address type
         // P2PKH (1xxx/Fxxx): 8 (value) + 1 (scriptLen) + 25 (P2PKH script) = 34 bytes
@@ -415,7 +540,7 @@ public class TxHandler {
 //        if (changeAddress != null && changeAddress.startsWith("3")) {
 //            changeOutputSize = Constants.CHANGE_P2SH_OUTPUT_FEE; // P2SH is 2 bytes smaller
 //        }
-        long changeOutputSize = getChangeFee(changeAddress);
+        long changeOutputSize = chain != TxChain.FCH ? chain.outputSize(changeAddress) : getChangeFee(changeAddress);
         // CRITICAL FIX: Calculate fee correctly by checking if change output will actually be created
         // First, calculate size and fee WITHOUT change output
         long txSizeWithoutChange = baseLength + totalInputSize + totalOutputSize + opReturnLen;
@@ -428,7 +553,7 @@ public class TxHandler {
         boolean willHaveChange = false;
         long finalFee;
 
-        if (potentialChange > Constants.DustInSatoshi) {
+        if (potentialChange > dust) {
             // Change output will be created, so we need to account for its size
             long changeOutputFeeSize = feeRateLong * changeOutputSize;
 
@@ -439,7 +564,7 @@ public class TxHandler {
             // Check if there's still enough for change after accounting for its own fee
             long actualChange = totalInputValue - totalOutputValue - feeWithChange;
 
-            if (actualChange > Constants.DustInSatoshi) {
+            if (actualChange > dust) {
                 // Yes, change output will be created
                 willHaveChange = true;
                 finalFee = feeWithChange;
@@ -731,7 +856,37 @@ public class TxHandler {
     public String signTx(RawTxInfo rawTxInfo, byte[] prikey){
         Transaction transaction = createTx(rawTxInfo, FchMainNetwork.MAINNETWORK);
         if(transaction==null)return null;
+        TxChain chain = TxChain.of(ChainRawTxInfo.chainOf(rawTxInfo));
+        if (chain == TxChain.BTC || chain == TxChain.DOGE) return signEcdsa(chain, rawTxInfo, prikey, transaction);
         return signTx(prikey, transaction, rawTxInfo.getInputs());
+    }
+
+    /**
+     * BTC and DOGE: every input is a coin of the key (checkChainRequest and the sender check made
+     * sure): bc1q… inputs signed with the BIP143 digest over the request's values; classic 1…
+     * and DOGE inputs with the legacy digest, their values checked against the previous TXs.
+     */
+    private String signEcdsa(TxChain chain, RawTxInfo rawTxInfo, byte[] prikey, Transaction transaction) {
+        if (prikey == null) return null;
+        List<Cash> inputs = rawTxInfo.getInputs();
+        long[] amounts = new long[inputs.size()];
+        boolean[] legacy = new boolean[inputs.size()];
+        byte[] keyHash = ECKey.fromPrivate(prikey).getPubKeyHash();
+        for (int i = 0; i < amounts.length; i++) {
+            Cash in = inputs.get(i);
+            if (!java.util.Arrays.equals(keyHash, chain.anyKeyHash160(in.getOwner()))) {
+                log.error(chain.name + " input " + i + " is not this key's");
+                return null;
+            }
+            amounts[i] = in.getValue();
+            legacy[i] = chain.isLegacyInput(in.getOwner());
+        }
+        try {
+            return SegwitTx.signBtc(transaction.bitcoinSerialize(), amounts, legacy, prikey);
+        } catch (Exception e) {
+            log.error(chain.name + " signing failed: " + e.getMessage());
+            return null;
+        }
     }
 
     /**

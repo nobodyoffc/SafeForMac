@@ -18,6 +18,9 @@ import core.fch.RawTxInfo
 internal fun parseRawTxInfo(json: String): RawTxInfo? {
     val trimmed = json.trim()
     if (trimmed.isEmpty()) return null
+    // A request for another chain (BCH, BTC, DOGE, ETH…) is never an FCH spend: only Sign
+    // TX's chain review handles it. Multisig is FCH only.
+    if (com.fc.safe.desktop.chain.ChainReview.otherChain(trimmed) != null) return null
 
     runCatching {
         val direct = RawTxInfo.fromJson(trimmed, RawTxInfo::class.java)

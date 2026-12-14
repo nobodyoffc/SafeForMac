@@ -2046,3 +2046,140 @@ Checksum fails: a word is wrong or out of order
 
 %s already here, skipped
 %s 个已存在，已跳过
+
+# Signing for other chains: BCH, BTC, DOGE, ETH, USDT, USDC
+
+Signing failed: the signed TX isn't the one shown
+签名失败：签出的交易不是所显示的交易
+
+Not a transaction: %s
+不是交易：%s
+
+unreadable JSON
+无法读取的 JSON
+
+Safe doesn't sign for this chain (%s)
+密库不支持签名这条链的交易（%s）
+
+the sender is not a valid %s address
+发送者不是有效的 %s 地址
+
+all inputs must belong to the sender
+所有输入都必须属于发送者
+
+no private key in Safe for %s
+密库中没有 %s 的私钥
+
+the inputs don't cover the outputs
+输入不足以支付输出
+
+Sum
+总值
+
+this isn't an Ethereum EIP-1559 transaction Safe can read
+这不是密库能读取的以太坊 EIP-1559 交易
+
+Token contract
+代币合约
+
+Nonce
+Nonce
+
+Gas limit
+Gas 上限
+
+Max fee per gas
+每单位 Gas 最高费用
+
+Priority fee per gas
+每单位 Gas 优先费
+
+Max network fee
+最高网络手续费
+
+Can't sign: %s
+无法签名：%s
+
+the request has no inputs
+请求中没有输入
+
+multisig is supported on FCH only
+多签只支持 FCH
+
+time-locked and script inputs are supported on FCH only
+时间锁和脚本输入只支持 FCH
+
+time-locked and script outputs are supported on FCH only
+时间锁和脚本输出只支持 FCH
+
+an input is malformed or not from a %s address
+有输入格式错误，或不属于 %s 地址
+
+an output address is not a valid %s address
+有输出地址不是有效的 %s 地址
+
+an output is too small to be relayed (dust)
+有输出金额太小，无法广播（粉尘）
+
+the change address is not a valid %s address
+找零地址不是有效的 %s 地址
+
+the fee rate is below the network minimum
+费率低于网络最低值
+
+the fee rate is above Safe's limit for %s
+费率超过密库对 %s 的上限
+
+an input comes without its previous transaction (classic 1… BTC and DOGE coins need it)
+有输入缺少其前序交易（经典 1… 地址的 BTC 和 DOGE 都需要）
+
+a previous transaction doesn't match its input (txid, index, amount or address)
+前序交易与输入不符（交易ID、序号、金额或地址）
+
+the transaction is not for Ethereum mainnet (chain ID 1)
+交易不属于以太坊主网（链 ID 1）
+
+the transaction has an access list
+交易带有访问列表
+
+the transaction has no valid recipient
+交易没有有效的收款方
+
+the amount is 0
+金额为 0
+
+it calls a contract: Safe signs only ETH transfers and USDT or USDC transfers
+它调用了合约：密库只签名 ETH 转账和 USDT、USDC 转账
+
+the gas limit is outside what Safe signs
+Gas 上限超出密库签名的范围
+
+the gas price is not valid
+Gas 价格无效
+
+the network fee can exceed 0.05 ETH, Safe's limit
+网络手续费可能超过 0.05 ETH，即密库的上限
+
+Chain: %s
+链：%s
+
+Send to:
+付给：
+
+%s  (change, back to sender)
+%s  （找零，退回发送者）
+
+Data (OP_RETURN)
+数据（OP_RETURN）
+
+Spending cash IDs
+花费钞票ID
+
+Copied
+已复制
+
+Part added. Scan the next code.
+已加入一部分，请扫描下一个码。
+
+Sign the TX
+签名交易

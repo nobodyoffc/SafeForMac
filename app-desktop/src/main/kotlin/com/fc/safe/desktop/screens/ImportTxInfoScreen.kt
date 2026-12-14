@@ -36,12 +36,14 @@ import com.fc.safe.desktop.ui.CryptoIoBlock
 import com.fc.safe.desktop.ui.SafeButton
 import com.fc.safe.desktop.ui.TxPreview
 import core.fch.RawTxInfo
+import com.fc.safe.desktop.chain.ChainReview
+import com.fc.safe.desktop.ui.isUnfinishedJson
 
 /**
- * Read-only tx inspection screen. Paste a tx JSON, see the parsed
- * inputs / outputs / fee / OP_RETURN. No signing here — that lives
- * on [SignTxScreen]. Useful for verifying a transaction someone
- * else sent you before you decide whether to sign it.
+ * The way into signing (the TX menu has no Sign TX of its own). Paste
+ * or scan a tx JSON, see the parsed inputs / outputs / fee / OP_RETURN,
+ * then "Sign the TX" opens [SignTxScreen] with it. A request for
+ * another chain goes straight to [SignTxScreen]'s review.
  *
  * Accepts either `RawTxInfo` JSON (the canonical Safe shape) or the
  * CashScript-v1 (`RawTxForCs`) shape, via the tolerant
@@ -60,6 +62,13 @@ class ImportTxInfoScreen : Screen {
 
         fun tryParse() {
             error = null
+            // BCH, BTC, DOGE, ETH, USDT or USDC: reviewed and signed in Sign TX, which
+            // finds the sender's key. Never read as an FCH spend.
+            if (ChainReview.otherChain(jsonText) != null) {
+                parsed = null
+                navigator.push(SignTxScreen(jsonText.trim()))
+                return
+            }
             parsed = parseRawTxInfo(jsonText)
             if (parsed == null && jsonText.isNotBlank()) {
                 error = tr("Failed to parse tx JSON (not RawTxInfo or RawTxForCs shape)")
@@ -99,7 +108,13 @@ class ImportTxInfoScreen : Screen {
                     },
                     enableQr = true,
                     onQrError = { error = it },
+                    appendJsonParts = true,
                 )
+
+                if (isUnfinishedJson(jsonText)) {
+                    Text(tr("Part added. Scan the next code."), color = MaterialTheme.colors.primary)
+                    Spacer(Modifier.height(8.dp))
+                }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     SafeButton(
@@ -107,6 +122,10 @@ class ImportTxInfoScreen : Screen {
                         onClick = ::tryParse,
                     ) { Text(tr("Parse")) }
                     parsed?.let {
+                        // Signing starts here: Sign TX opens with this TX in it.
+                        SafeButton(onClick = { navigator.push(SignTxScreen(jsonText.trim())) }) {
+                            Text(tr("Sign the TX"))
+                        }
                         SafeButton(onClick = {
                             // Copy the canonical form — if the input was
                             // RawTxForCs, this normalises it to RawTxInfo

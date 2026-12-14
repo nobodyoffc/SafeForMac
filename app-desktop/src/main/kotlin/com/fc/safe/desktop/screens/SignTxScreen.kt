@@ -18,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.rememberScaffoldState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,6 +41,11 @@ import com.fc.safe.desktop.ui.KeyPickerDialog
 import com.fc.safe.desktop.ui.KeyPickerFilter
 import com.fc.safe.desktop.ui.SafeButton
 import com.fc.safe.desktop.ui.TxPreview
+import com.fc.safe.desktop.ui.ChainReviewCard
+import com.fc.safe.desktop.chain.ChainReview
+import com.fc.safe.desktop.chain.ChainRefusal
+import com.fc.safe.desktop.ui.isUnfinishedJson
+import db.LocalDB
 import com.fc.safe.platform.macos.WalletSession
 import core.crypto.KeyTools
 import core.fch.RawTxInfo
@@ -83,7 +89,8 @@ class SignTxScreen(
 
         var jsonText by remember { mutableStateOf(prefilledJson.orEmpty()) }
         var parsed by remember {
-            mutableStateOf(prefilledJson?.let { parseRawTxInfo(it) })
+            // Another chain's request is reviewed by tryParse below, never read as FCH.
+            mutableStateOf(prefilledJson?.takeIf { ChainReview.otherChain(it) == null }?.let { parseRawTxInfo(it) })
         }
         var pickedKey by remember { mutableStateOf<DesktopKeyInfo?>(null) }
         var showPicker by remember { mutableStateOf(false) }
@@ -92,12 +99,39 @@ class SignTxScreen(
         var error by remember { mutableStateOf<String?>(null) }
         var pendingSaved by remember { mutableStateOf(false) }
         var pendingMsg by remember { mutableStateOf<String?>(null) }
+        // A request for BCH, BTC, DOGE, ETH, USDT or USDC: signed by the sender's key,
+        // found from the request, after the review below.
+        var chainReview by remember { mutableStateOf<ChainReview?>(null) }
+        var chainSigned by remember { mutableStateOf<ChainReview.Signed?>(null) }
 
         fun tryParse() {
             error = null
             signedHex = null
             pendingSaved = false
             pendingMsg = null
+            chainReview = null
+            chainSigned = null
+            // Another chain's request never reaches the FCH path, which would read it
+            // as an FCH spend.
+            if (ChainReview.otherChain(jsonText) != null) {
+                parsed = null
+                busy = true
+                val text = jsonText
+                scope.launch {
+                    val outcome = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val db: LocalDB<DesktopKeyInfo> = WalletSession.openDb("keys", DesktopKeyInfo::class.java)
+                            ChainReview.review(text, db.all.values.toList())
+                        }
+                    }
+                    busy = false
+                    outcome.onSuccess { chainReview = it }
+                    outcome.onFailure {
+                        error = if (it is ChainRefusal) it.message else tr("Not a transaction: %s", it.message)
+                    }
+                }
+                return
+            }
             parsed = parseRawTxInfo(jsonText)
             if (parsed == null && jsonText.isNotBlank()) {
                 error = tr("Failed to parse tx JSON (not RawTxInfo or RawTxForCs shape)")
@@ -125,6 +159,21 @@ class SignTxScreen(
             }
         }
 
+        fun signChain() {
+            val review = chainReview ?: return
+            error = null
+            busy = true
+            scope.launch {
+                val outcome = withContext(Dispatchers.Default) { runCatching { review.sign() } }
+                busy = false
+                outcome.onSuccess { chainSigned = it }
+                outcome.onFailure {
+                    log.warn("Sign chain tx failed", it)
+                    error = if (it is ChainRefusal) it.message else tr("Sign failed: %s", it.message)
+                }
+            }
+        }
+
         fun sign() {
             val raw = parsed ?: return
             val key = pickedKey ?: run {
@@ -146,6 +195,11 @@ class SignTxScreen(
                     error = tr("Sign failed: %s", it.message)
                 }
             }
+        }
+
+        // Opened with another chain's request (from Import): review it straight away.
+        LaunchedEffect(Unit) {
+            if (prefilledJson != null && ChainReview.otherChain(prefilledJson) != null) tryParse()
         }
 
         AppShell(
@@ -173,6 +227,8 @@ class SignTxScreen(
                         error = null
                         pendingSaved = false
                         pendingMsg = null
+                        chainReview = null
+                        chainSigned = null
                     },
                     label = tr("Unsigned tx JSON"),
                     placeholder = tr("Paste a RawTxInfo JSON (or use QR…)"),
@@ -184,10 +240,18 @@ class SignTxScreen(
                         error = null
                         pendingSaved = false
                         pendingMsg = null
+                        chainReview = null
+                        chainSigned = null
                     },
                     enableQr = true,
                     onQrError = { error = it },
+                    appendJsonParts = true,
                 )
+
+                if (isUnfinishedJson(jsonText)) {
+                    Text(tr("Part added. Scan the next code."), color = MaterialTheme.colors.primary)
+                    Spacer(Modifier.height(8.dp))
+                }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     SafeButton(
@@ -199,6 +263,43 @@ class SignTxScreen(
                 error?.let {
                     Spacer(Modifier.height(8.dp))
                     Text(it, color = MaterialTheme.colors.error)
+                }
+
+                chainReview?.let { review ->
+                    Spacer(Modifier.height(16.dp))
+                    Divider()
+                    Spacer(Modifier.height(16.dp))
+                    ChainReviewCard(review)
+                    Spacer(Modifier.height(16.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        SafeButton(
+                            enabled = !busy && chainSigned == null,
+                            onClick = ::signChain,
+                        ) { Text(tr("Sign")) }
+                    }
+                }
+
+                chainSigned?.let { done ->
+                    Spacer(Modifier.height(16.dp))
+                    Divider()
+                    Spacer(Modifier.height(16.dp))
+                    CryptoIoBlock(
+                        value = done.hex,
+                        onValueChange = {},
+                        label = tr("Signed tx (hex — broadcast this)"),
+                        readOnly = true,
+                        enableMakeQr = true,
+                        heightDp = 200,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    CryptoIoBlock(
+                        value = done.txid,
+                        onValueChange = {},
+                        label = "TxID",
+                        readOnly = true,
+                        singleLine = true,
+                        heightDp = 64,
+                    )
                 }
 
                 parsed?.let { tx ->

@@ -96,6 +96,11 @@ class SignMultisigTxScreen(
             error = null
             signedJson = null
             pickedKey = null
+            com.fc.safe.desktop.chain.ChainReview.otherChain(jsonText)?.let {
+                error = tr("Can't sign: %s", tr("multisig is supported on FCH only"))
+                parsed = null
+                return
+            }
             val raw = parseRawTxInfo(jsonText)
             if (raw == null && jsonText.isNotBlank()) {
                 error = tr("Failed to parse tx JSON")
