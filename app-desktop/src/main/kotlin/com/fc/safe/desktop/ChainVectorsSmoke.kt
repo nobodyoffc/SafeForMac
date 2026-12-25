@@ -4,6 +4,7 @@ import com.fc.safe.desktop.chain.EthTx
 import com.fc.safe.desktop.fch.ChainRawTxInfo
 import com.fc.safe.desktop.fch.TxHandler
 import com.google.gson.JsonParser
+import core.crypto.KeyTools
 import core.fch.RawTxInfo
 import org.bitcoinj.fch.FchMainNetwork
 import utils.Hex
@@ -56,6 +57,20 @@ fun main() {
             problems += "threw $e"
         }
         if (problems.isEmpty()) println("ok    $name") else { failed++; println("FAIL  $name: ${problems.joinToString("; ")}") }
+    }
+    // FCH has no vectors here: change of exactly 546 is kept, 545 goes to the fee.
+    // One input, one payment: 10 + 141 + 34 = 185 bytes at 1 sat/byte, 219 with change.
+    val fid = KeyTools.prikeyToFid(key)
+    for ((change, fee, outputs) in listOf(Triple(546L, 219L, 2), Triple(545L, 185L, 1))) {
+        val r = RawTxInfo.fromJson(
+            """{"sender":"$fid","feeRate":0.00001,"inputs":[{"owner":"$fid","value":1000000,""" +
+                """"birthTxId":"${"ab".repeat(32)}","birthIndex":0}],"outputs":[{"owner":"$fid","value":${1000000L - 219 - change}}]}""",
+            ChainRawTxInfo::class.java,
+        )
+        val gotFee = TxHandler.calcFee(r).fee()
+        val gotOutputs = TxHandler().createTx(r, FchMainNetwork.MAINNETWORK).outputs.map { it.value.value }
+        val ok = gotFee == fee && gotOutputs.size == outputs && (outputs == 1 || gotOutputs[1] == change)
+        if (ok) println("ok    fch-change-$change") else { failed++; println("FAIL  fch-change-$change: fee $gotFee, outputs $gotOutputs") }
     }
     println(if (failed == 0) "CHAIN VECTORS PASSED (${vectors.size()})" else "CHAIN VECTORS FAILED $failed of ${vectors.size()}")
     exitProcess(if (failed == 0) 0 else 1)
